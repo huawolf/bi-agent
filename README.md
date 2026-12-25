@@ -1,26 +1,26 @@
 # bi-agent
 
-`bi-agent` 是一个开源、AI 原生的商业智能平台，以 Python、Next.js、SQLite 和 DuckDB 构建。底层提供数据目录、数仓物化、语义模型、指标中心、数据产品、血缘、认证和治理，上层通过 Web 分析门户与统一聊天入口提供问数、知识咨询、AI 图表、归因分析、报告和数字机器人。
+`bi-agent` is an open-source, AI-native business intelligence platform built with Python, Next.js, SQLite, and DuckDB. It provides catalogs, warehouse materialization, semantic models, metric management, data products, lineage, authentication, and governance, together with a web analytics portal and a unified chat interface for data questions, business knowledge, AI-generated tables and charts, attribution analysis, reports, and digital robots.
 
-项目当前版本包含公共契约、端到端查询闭环、知识检索、分析报告、看板、数据产品、机器人、数仓、血缘和后台 worker。
+The current release includes shared contracts, an end-to-end query workflow, knowledge retrieval, analysis reports, dashboards, data products, robots, warehouse modeling, lineage, and a background worker.
 
-## 已实现能力
+## Implemented capabilities
 
-- 数据目录：DuckDB 数据源注册、`information_schema` 同步和版本化目录快照。
-- 数仓模型：SQL transformation model、DuckDB 表物化和物化运行记录。
-- 语义与指标中心：语义模型版本、指标草稿、修订冲突、不可变发布版本、派生指标依赖固定和 SQLGlot 编译。
-- 统一查询链路：`QuerySpec → 语义解析 → 权限求值 → SQL 守卫 → 只读执行 → ResultSet`，每次执行记录指标版本、SQL、策略和耗时。
-- 治理：资源 ACL、行级过滤、列级脱敏和开发/严格认证模式。
-- 智能分析：结构化 Chat/SSE、多轮 `QuerySpec` 修订、OpenAI 兼容 LLM 规划器及确定性回退。
-- 知识检索：文档切片、混合检索、指标口径答案和可追溯引用。
-- 分析报告：期间对比、维度贡献、Finding 分类、证据运行 ID 和持久化报告。
-- 可视化：受控 `ChartSpec`、柱/线/指标卡、保存视图、看板草稿和不可变发布版本。
-- 数据产品与机器人：产品资源聚合和发布、机器人定义、手动运行、定时运行记录和 worker。
-- 血缘：数据源、表、模型、指标、转换、视图、看板、产品、机器人和报告的节点与边。
+- **Data catalog:** DuckDB source registration, `information_schema` synchronization, and versioned catalog snapshots.
+- **Warehouse models:** SQL transformation models, DuckDB table materialization, and materialization run records.
+- **Semantic models and metrics:** Versioned semantic models, metric drafts, revision conflict detection, immutable published versions, pinned dependencies for derived metrics, and SQLGlot compilation.
+- **Unified query pipeline:** `QuerySpec -> semantic resolution -> policy evaluation -> SQL guard -> read-only execution -> ResultSet`. Every execution records metric versions, SQL, policies, and timing.
+- **Governance:** Resource ACLs, row-level filters, column-level masks, and development and strict authentication modes.
+- **Intelligent analysis:** Structured chat and SSE, multi-turn `QuerySpec` revisions, an OpenAI-compatible LLM planner, and deterministic fallback.
+- **Knowledge retrieval:** Document chunking, hybrid retrieval, metric-definition answers, and traceable citations.
+- **Analysis reports:** Period comparisons, dimensional contribution analysis, finding classification, evidence run IDs, and persisted reports.
+- **Visualization:** Controlled `ChartSpec` objects, bar, line, and metric-card charts, saved views, dashboard drafts, and immutable published versions.
+- **Data products and robots:** Product resource aggregation and publishing, robot definitions, manual runs, scheduled run records, and worker execution.
+- **Lineage:** Nodes and edges for sources, tables, models, metrics, transformations, views, dashboards, products, robots, and reports.
 
-## 本地启动
+## Local development
 
-项目使用 Python 3.10+，依赖和 workspace 由 `uv` 管理。本地控制面使用 SQLite，分析数据和物化结果使用 DuckDB，不需要额外数据库服务。
+The project requires Python 3.10+, and dependencies and workspaces are managed with `uv`. The local control plane uses SQLite, while analytical data and materialized results use DuckDB. No additional database service is required.
 
 ```bash
 uv sync
@@ -28,17 +28,17 @@ cp .env.example .env
 make dev
 ```
 
-`make dev` 使用 `bi-agent-local` 在一个终端中启动 API、worker 和 Web，自动检查前端依赖、等待服务健康，并在按下 `Ctrl-C` 后清理全部子进程。首次运行时会在 `var/` 创建 `control.db` 和 `analytics.duckdb`，并写入目录、语义模型、指标、治理策略、知识、看板、数据产品和机器人演示数据。
+`make dev` runs `bi-agent-local`, which starts the API, worker, and web portal in one terminal, checks frontend dependencies, waits for service health, and cleans up all child processes when interrupted. On first run it creates `var/control.db` and `var/analytics.duckdb` and loads demo catalog, semantic model, metric, governance, knowledge, dashboard, data product, and robot data.
 
-演示分析库是一套 2026-01-01 至 2026-12-27 的确定性合成 O2O 生鲜零售数据，共 3036 个订单、8210 条订单商品明细，并生成 `fact_order`、`dim_customer`、`dim_sku`、`dim_warehouse` 四张辅助表。数据覆盖 7 个大区、13 个城市、28 个前置仓/门店仓/中心仓、4 个渠道、8 个一级品类、24 个二级品类、72 个 SKU、705 个客户，以及会员、家庭结构、获客渠道、活动、优惠券、支付、配送时段、天气、节假日和履约状态等维度。语义模型发布 37 个指标，包括 GMV、实收金额、净收入、毛利、毛利率、客单价、优惠率、履约成本、准时率、延迟率、取消率、退款率、复购率和客诉率。
+The demo analytical database contains deterministic synthetic fresh-retail orders from 2026-01-01 through 2026-12-27: 3,036 orders and 8,210 order-item rows, plus `fact_order`, `dim_customer`, `dim_sku`, and `dim_warehouse` helper tables. It covers 7 regions, 13 cities, 28 fulfillment locations, 4 sales channels, 8 primary categories, 24 secondary categories, 72 SKUs, and 705 customers, together with membership tier, household structure, acquisition channel, campaign, coupon, payment method, delivery window, weather, holiday, and fulfillment status dimensions. The semantic model publishes 37 metrics, including GMV, collected revenue, net revenue, gross profit, gross margin, average order value, discount rate, fulfillment cost, on-time rate, delay rate, cancellation rate, refund rate, repurchase rate, and complaint rate.
 
-默认地址如下：
+Default services:
 
-- 门户：`http://127.0.0.1:3101`
-- API：`http://127.0.0.1:3102`
-- Swagger：`http://127.0.0.1:3102/docs`
+- Portal: `http://127.0.0.1:3101`
+- API: `http://127.0.0.1:3102`
+- OpenAPI documentation: `http://127.0.0.1:3102/docs`
 
-也可以分别启动：
+You can also start each service separately:
 
 ```bash
 make api
@@ -46,42 +46,35 @@ make worker
 make web
 ```
 
-演示登录账号如下：
+Demo credentials:
 
 ```text
-用户账号：portal@bi-agent.local
-密码：bi-agent-demo
+Username: portal@bi-agent.local
+Password: bi-agent-demo
 ```
 
-登录后可以执行示例问题：
+After signing in, you can ask for net revenue by channel for last week, inspect the net revenue definition, investigate why net revenue changed, or generate a weekly net revenue brief. The portal also supports opening dashboards and reports, rerunning saved views, executing session-scoped robots, and inspecting structured results.
 
-- “按渠道查看上周净收入”
-- “净收入口径是什么”
-- “为什么上周净收入变化”
-- “生成上周净收入简报”
+## Portal pages
 
-门户还支持打开看板和报告、重新执行保存视图、运行会话内机器人并查看结构化结果。
+The portal uses a top navigation bar, a light workspace, and dedicated routes:
 
-## 门户页面
+1. **Dashboards** `/dashboards`: The default page, aggregating published dashboards, data products, robots, and analysis reports.
+2. **My Data** `/data`: Saved analytical views that revalidate permissions and execute semantic queries when opened.
+3. **Analysis Workspace** `/analysis`: Data questions, metric definitions, AI charts, attribution analysis, report generation, and saving results.
+4. **Metric Center** `/metrics`: Metric definitions, expressions, base metrics, owners, units, and published versions.
+5. **Custom Dashboards** `/custom-dashboards`: Personal dashboard publishing with components filtered by the viewer's data permissions.
+6. **Catalog** `/catalog`: Sources, table fields, semantic models, dimensions, and end-to-end lineage.
 
-门户采用顶部主导航、浅色工作区和独立路由页面：
+The root route `/` redirects to Dashboards. Complex capabilities use dedicated pages instead of anchor sections on a single long page.
 
-1. 数据大盘 `/dashboards`：默认首页，聚合已发布看板、数据产品、机器人和分析报告。
-2. 我的数据 `/data`：保存的分析视图，打开时重新校验权限并执行语义查询。
-3. 分析工作台 `/analysis`：查数据、问口径、AI 图表、归因分析、报告生成和结果保存。
-4. 指标中心 `/metrics`：查看指标定义、计算表达式、基础指标、负责人、单位和发布版本。
-5. 定制看板 `/custom-dashboards`：发布个人看板，按当前用户的数据权限展示组件。
-6. 数据目录 `/catalog`：查看数据源、表字段、语义模型、维度定义和端到端血缘。
+Ports, authentication, storage paths, and worker polling can be configured through `.env`. `var/control.db` and `var/analytics.duckdb` are persistent files. Users, sessions, metric versions, views, reports, products, and robot run records remain available after restart.
 
-根路径 `/` 自动进入数据大盘。导航入口不再使用单页滚动锚点，后续复杂功能直接进入对应页面扩展。
+## Authentication
 
-端口、认证、存储路径和 worker 轮询周期可通过 `.env` 调整。`var/control.db` 和 `var/analytics.duckdb` 是持久文件，停止并重新启动服务后，用户、会话、指标版本、视图、报告、产品和机器人运行记录会保留。
+The portal signs in through `POST /api/v1/auth/login` and restores a session through `GET /api/v1/auth/me`. Passwords use salted PBKDF2-SHA256 hashes. Bearer tokens use HMAC-SHA256 signatures and include expiration times.
 
-## 认证配置
-
-门户默认使用 `POST /api/v1/auth/login` 获取签名 Bearer token，并通过 `GET /api/v1/auth/me` 恢复会话。密码使用 PBKDF2-SHA256 加盐存储，token 使用 HMAC-SHA256 签名并带过期时间。
-
-开发环境为兼容本地测试，未开启强制认证时仍接受 `X-User-Id`、`X-Role`、`X-Tenant-Id` 信任头。生产或共享环境应开启严格认证：
+For local testing, unauthenticated development mode accepts the `X-User-Id`, `X-Role`, and `X-Tenant-Id` trust headers. Production and shared environments should enable strict authentication:
 
 ```bash
 export BI_REQUIRE_AUTH=true
@@ -91,11 +84,11 @@ export BI_DEMO_PASSWORD='replace-the-demo-password'
 uv run bi-agent-api
 ```
 
-严格模式下除 `/health`、登录和 OpenAPI 页面外，所有 API 都要求有效 Bearer token。
+In strict mode, every API endpoint except `/health`, login, and the OpenAPI pages requires a valid Bearer token.
 
-## LLM 规划器
+## LLM planner
 
-默认使用确定性规划器。配置 OpenAI 兼容接口后，模型只接收语义模型和已发布指标目录，并返回经 Pydantic、语义目录和后续编译器校验的 `QuerySpec` 或 `ComparisonRequest`。模型输出不包含可执行 SQL；调用失败、JSON 非法或引用未知指标时自动回退确定性规划器。
+The deterministic planner is enabled by default. When an OpenAI-compatible endpoint is configured, the model receives only semantic models and the published metric catalog and returns a `QuerySpec` or `ComparisonRequest` validated by Pydantic, the semantic catalog, and the compiler. Model output never contains executable SQL. Invalid JSON, failed calls, or unknown metric references fall back to the deterministic planner.
 
 ```bash
 export BI_LLM_BASE_URL='https://model.example.com/v1'
@@ -105,20 +98,20 @@ export BI_LLM_TIMEOUT_SECONDS=30
 uv run bi-agent-api
 ```
 
-平台管理员也可以在门户右上角的“模型与平台设置”中保存 Endpoint、模型和 API Key。平台配置优先于上述环境变量，API Key 加密后写入控制面，接口只返回是否已配置和末位提示。
+Platform administrators can also configure the endpoint, model, timeout, and API key under **Model and Platform Settings** in the portal. Platform configuration takes precedence over these environment variables. API keys are encrypted before they are written to the control plane, and read APIs return only whether a key is configured and its final characters.
 
-## 后台 worker
+## Background worker
 
-worker 与 API 共享组合根，按机器人定义中的 `interval_minutes` 执行到期任务：
+The worker shares the API composition root and executes due robots according to `interval_minutes`:
 
 ```bash
 uv run bi-agent-worker --once
 uv run bi-agent-worker --poll-seconds 60
 ```
 
-也可以用管理员 token 调用 `POST /api/v1/robots/run-due` 触发同一调度逻辑。
+An administrator token can also trigger the same scheduling logic through `POST /api/v1/robots/run-due`.
 
-## 开发检查
+## Development checks
 
 ```bash
 uv run ruff format .
@@ -131,33 +124,33 @@ npm run lint
 npm run build
 ```
 
-## 主要目录
+## Repository layout
 
-- `packages/bi-contracts`：公共 DTO、认证会话、QuerySpec、消息块、治理和分析契约
-- `packages/bi-platform`：本地用户、密码哈希、token 登录和身份上下文
-- `packages/bi-catalog`：数据源、目录快照、转换模型和数仓物化
-- `packages/bi-semantic`：语义模型、指标版本和 SQLGlot 编译器
-- `packages/bi-query`：SQL 守卫、DuckDB 执行、审计和结果存储
-- `packages/bi-governance`：资源 ACL、行策略和脱敏
-- `packages/bi-lineage`：资产血缘节点、边和邻域查询
-- `packages/bi-knowledge`：知识文档、混合检索和引用
-- `packages/bi-analysis`：期间对比、贡献归因和报告
-- `packages/bi-visual`：ChartSpec、保存视图和看板
-- `packages/bi-agent`：Chat、SSE、规划器和机器人执行适配
-- `packages/bi-products`：数据产品和机器人生命周期
-- `apps/api`：FastAPI 组合入口
-- `apps/worker`：后台任务入口
-- `apps/web`：Next.js 分析门户
+- `packages/bi-contracts`: Shared DTOs, authentication sessions, `QuerySpec`, message blocks, governance, and analysis contracts.
+- `packages/bi-platform`: Local users, password hashing, token login, and identity context.
+- `packages/bi-catalog`: Data sources, catalog snapshots, transformation models, and warehouse materialization.
+- `packages/bi-semantic`: Semantic models, metric versions, and the SQLGlot compiler.
+- `packages/bi-query`: SQL guards, DuckDB execution, auditing, and result storage.
+- `packages/bi-governance`: Resource ACLs, row policies, and masking.
+- `packages/bi-lineage`: Asset lineage nodes, edges, and neighborhood queries.
+- `packages/bi-knowledge`: Knowledge documents, hybrid retrieval, and citations.
+- `packages/bi-analysis`: Period comparisons, contribution analysis, and reports.
+- `packages/bi-visual`: `ChartSpec`, saved views, and dashboards.
+- `packages/bi-agent`: Chat, SSE, planning, and robot execution adapters.
+- `packages/bi-products`: Data product and robot lifecycle management.
+- `apps/api`: FastAPI composition root.
+- `apps/worker`: Background task entry point.
+- `apps/web`: Next.js analytics portal.
 
-## 文档与贡献
+## Documentation and contributing
 
-- [文档入口](docs/README.md)：公开文档导航
-- [总体设计方案](docs/design/overall-design.md)：产品定位、架构边界、查询协议、模块职责和演进路线
-- [贡献指南](CONTRIBUTING.md)：开发环境、质量检查、文档要求和提交方式
-- [安全策略](SECURITY.md)：漏洞报告方式和安全范围
+- [Documentation](docs/README.md): Public documentation index.
+- [Overall design](docs/design/overall-design.md): Product scope, architecture boundaries, query protocols, module responsibilities, and roadmap.
+- [Contributing guide](CONTRIBUTING.md): Development setup, quality checks, documentation requirements, and submission guidance.
+- [Security policy](SECURITY.md): Vulnerability reporting and security scope.
 
-欢迎通过 Issue 和 Pull Request 参与改进。提交代码前请运行 `make check` 和前端检查，涉及公开行为、契约或架构边界的变更需要同步更新设计文档与测试。
+Issues and pull requests are welcome. Run `make check` and the frontend checks before submitting code. Changes to public behavior, contracts, or architecture boundaries must update the relevant design documentation and tests.
 
-## 许可证
+## License
 
-本项目采用 [MIT License](LICENSE)。
+This project is licensed under the [MIT License](LICENSE).

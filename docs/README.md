@@ -1,10 +1,10 @@
-# 文档
+# Documentation
 
-`bi-agent` 的公开文档入口如下：
+Public documentation for `bi-agent`:
 
-- [项目介绍与快速开始](../README.md)
-- [总体设计方案](design/overall-design.md)
-- [贡献指南](../CONTRIBUTING.md)
-- [安全策略](../SECURITY.md)
+- [Project overview and quick start](../README.md)
+- [Overall design](design/overall-design.md)
+- [Contributing guide](../CONTRIBUTING.md)
+- [Security policy](../SECURITY.md)
 
-总体设计方案描述产品范围、核心原则、查询协议和模块边界。实现与设计不一致时，应先明确产品行为，再同步修正设计文档、公开契约和测试。
+The overall design covers product scope, core principles, query protocols, and module boundaries. When implementation and design diverge, clarify the intended product behavior first, then update the design documentation, public contracts, and tests together.

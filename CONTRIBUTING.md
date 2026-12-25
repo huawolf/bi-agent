@@ -1,19 +1,19 @@
-# 贡献指南
+# Contributing
 
-感谢你关注并参与 `bi-agent`。无论是缺陷报告、文档修订、测试补充还是功能实现，都有助于项目持续改进。
+Thank you for your interest in `bi-agent`. Bug reports, documentation improvements, additional tests, and feature implementations all help the project improve.
 
-## 开始之前
+## Before you start
 
-参与项目前请阅读以下文档：
+Read the following documents before contributing:
 
-- [README](README.md)：项目能力、启动方式和基本配置
-- [总体设计方案](docs/design/overall-design.md)：产品边界、查询协议和模块职责
+- [README](README.md): Product capabilities, local setup, and configuration.
+- [Overall design](docs/design/overall-design.md): Product scope, query protocols, and module responsibilities.
 
-涉及较大范围产品设计、公开契约或跨模块依赖的改动，建议先创建 Issue 说明使用场景、方案和影响范围，再提交实现。
+For substantial changes to product design, public contracts, or cross-module dependencies, open an issue describing the use case, proposed approach, and impact before implementing the change.
 
-## 开发环境
+## Development environment
 
-项目需要 Python 3.10+、[uv](https://docs.astral.sh/uv/) 和 Node.js 20.9+。首次准备环境时执行：
+The project requires Python 3.10+, [uv](https://docs.astral.sh/uv/), and Node.js 20.9+. Set up a local environment with:
 
 ```bash
 uv sync
@@ -22,11 +22,11 @@ cp .env.example .env
 make dev
 ```
 
-本地门户默认运行在 `http://127.0.0.1:3101`，API 运行在 `http://127.0.0.1:3102`。运行数据写入 `var/`，该目录不会进入版本控制。
+The local portal runs at `http://127.0.0.1:3101`, and the API runs at `http://127.0.0.1:3102`. Runtime data is written to `var/`, which is excluded from version control.
 
-## 质量检查
+## Quality checks
 
-提交变更前至少运行后端检查和前端检查：
+Run the backend and frontend checks before submitting a change:
 
 ```bash
 make check
@@ -34,27 +34,27 @@ npm --prefix apps/web run lint
 npm --prefix apps/web run build
 ```
 
-`make check` 会执行 Ruff 格式检查、 Ruff 静态检查、pytest 和 mypy。只修改单个模块时可以先运行对应测试，但合并前仍需通过完整检查。
+`make check` runs Ruff formatting and lint checks, pytest, and mypy. You can run targeted tests while developing a single module, but the complete checks must pass before merging.
 
-## 代码与文档要求
+## Code and documentation requirements
 
-- 新功能进入职责对应的 `packages/bi_*`、`apps/api`、`apps/worker` 或 `apps/web`，不跨模块访问内部实现或数据表。
-- 所有取数继续经过 `QuerySpec → 语义解析 → 权限求值 → SQL 编译 → 执行 → ResultSet` 链路。
-- 公开契约变化需要补充契约测试，并更新对应设计文档。
-- 安全过滤、权限、数值计算、版本记录和执行限制由确定性代码完成，不放进提示词。
-- 用户可见行为变化需要说明验证方式，并避免在示例和日志中写入真实凭据或业务数据。
+- Put new capabilities in the owning `packages/bi_*`, `apps/api`, `apps/worker`, or `apps/web` module. Do not access another module's internal implementation or data tables directly.
+- Route all data access through `QuerySpec -> semantic resolution -> policy evaluation -> SQL compilation -> execution -> ResultSet`.
+- Add contract tests for public contract changes and update the corresponding design documentation.
+- Implement security filtering, authorization, numeric calculations, version records, and execution limits in deterministic code rather than prompts.
+- Explain how user-visible behavior was verified, and do not include real credentials or business data in examples or logs.
 
-## 提交 Pull Request
+## Pull requests
 
-Pull Request 应保持主题明确，并说明：
+Keep each pull request focused and describe:
 
-1. 变更背景和要解决的问题。
-2. 实现方式及对公开接口、数据结构或架构边界的影响。
-3. 已运行的检查和测试结果。
-4. 如有必要，附上界面截图或接口示例。
+1. The problem and context for the change.
+2. The implementation and any impact on public interfaces, data structures, or architecture boundaries.
+3. The checks and tests that were run.
+4. Screenshots or API examples when useful.
 
-请避免在一个 Pull Request 中混入无关格式化和重构，以便审查者理解和验证改动。
+Avoid mixing unrelated formatting or refactoring into a pull request so reviewers can understand and verify the change.
 
-## 报告问题
+## Reporting issues
 
-创建 Issue 时请提供清晰的复现步骤、期望结果、实际结果、运行环境和最小示例。安全漏洞不要通过公开 Issue 报告，请按照[安全策略](SECURITY.md)中的方式提交。
+Include clear reproduction steps, expected behavior, actual behavior, environment details, and a minimal example when opening an issue. Report security vulnerabilities privately according to the [security policy](SECURITY.md) rather than through a public issue.

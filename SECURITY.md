@@ -1,31 +1,31 @@
-# 安全策略
+# Security policy
 
-我们重视 `bi-agent` 及其用户数据的安全。
+We take the security of `bi-agent` and its users' data seriously.
 
-## 支持版本
+## Supported versions
 
-项目当前维护 `0.1.x` 系列。安全修复优先进入主分支并随后发布到最新版本。
+The project currently maintains the `0.1.x` series. Security fixes are prioritized on the main branch and included in the latest release.
 
-## 报告漏洞
+## Reporting a vulnerability
 
-请不要通过公开 Issue、讨论区或 Pull Request 披露尚未修复的安全漏洞。
+Do not disclose an unresolved vulnerability through a public issue, discussion, or pull request.
 
-请使用代码托管平台仓库的 **Security → Report a vulnerability** 私密报告功能提交漏洞。报告中请尽量包含：
+Use the repository's private **Security -> Report a vulnerability** workflow to submit a report. Include as much of the following information as possible:
 
-- 受影响的版本、模块和运行环境。
-- 漏洞类型、影响范围以及可复现步骤或最小示例。
-- 触发漏洞所需的前置条件。
-- 可行的缓解方式或修复建议（如有）。
+- Affected versions, modules, and runtime environment.
+- Vulnerability type, impact, and reproducible steps or a minimal example.
+- Preconditions required to trigger the issue.
+- Possible mitigations or fix suggestions, if available.
 
-请勿在报告中附带真实凭据、生产数据或他人的个人信息。维护者会在确认报告后通过私密渠道沟通验证细节和修复进展。
+Do not include real credentials, production data, or other people's personal information. Maintainers will use a private channel to confirm validation details and repair progress after receiving the report.
 
-## 重点关注范围
+## Areas of interest
 
-- 认证、会话、令牌签发与租户隔离绕过。
-- 权限求值、行级过滤、列级脱敏或查询守卫绕过。
-- SQL 编译、只读限制、资源限制或执行器隔离问题。
-- 模型输出导致的未授权查询、数据泄露或持久化内容篡改。
-- 凭据、平台配置、API Key 或用户数据泄露。
-- 依赖与构建流程中的代码执行风险。
+- Authentication, session, token issuance, and tenant-isolation bypasses.
+- Authorization, row filtering, column masking, or query-guard bypasses.
+- SQL compilation, read-only enforcement, resource limits, or executor isolation issues.
+- Unauthorized queries, data disclosure, or tampering with persisted content caused by model output.
+- Disclosure of credentials, platform configuration, API keys, or user data.
+- Code-execution risks in dependencies and build workflows.
 
-在确认漏洞前，请不要对不属于你自己的系统或数据进行测试。
+Do not test systems or data you do not own before a vulnerability has been confirmed and coordination has been agreed.
