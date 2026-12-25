@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bi-contracts"
+version = "0.1.0"
+description = "Shared contracts for bi-agent services and clients"
+requires-python = ">=3.10"
+dependencies = ["pydantic>=2.10.0,<3"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bi_contracts"]

@@ -1,0 +1,63 @@
+"""Environment-driven API settings."""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Settings:
+    control_database_url: str = "sqlite:///./var/control.db"
+    duckdb_path: Path = Path("./var/analytics.duckdb")
+    bootstrap_demo: bool = True
+    host: str = "127.0.0.1"
+    port: int = 3102
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
+    llm_model: str | None = None
+    llm_timeout_seconds: float = 30.0
+    auth_secret: str = "bi-agent-development-secret-change-me"
+    platform_secret: str | None = None
+    auth_token_ttl_seconds: int = 8 * 60 * 60
+    require_auth: bool = False
+    demo_password: str = "bi-agent-demo"
+    web_origins: tuple[str, ...] = (
+        "http://localhost:3101",
+        "http://127.0.0.1:3101",
+    )
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls(
+            control_database_url=os.getenv(
+                "BI_CONTROL_DATABASE_URL", "sqlite:///./var/control.db"
+            ),
+            duckdb_path=Path(os.getenv("BI_DUCKDB_PATH", "./var/analytics.duckdb")),
+            bootstrap_demo=os.getenv("BI_BOOTSTRAP_DEMO", "true").lower()
+            in {"1", "true", "yes"},
+            host=os.getenv("BI_API_HOST", "127.0.0.1"),
+            port=int(os.getenv("BI_API_PORT", "3102")),
+            llm_base_url=os.getenv("BI_LLM_BASE_URL"),
+            llm_api_key=os.getenv("BI_LLM_API_KEY"),
+            llm_model=os.getenv("BI_LLM_MODEL"),
+            llm_timeout_seconds=float(os.getenv("BI_LLM_TIMEOUT_SECONDS", "30")),
+            auth_secret=os.getenv(
+                "BI_AUTH_SECRET",
+                "bi-agent-development-secret-change-me",
+            ),
+            platform_secret=os.getenv("BI_PLATFORM_SECRET"),
+            auth_token_ttl_seconds=int(
+                os.getenv("BI_AUTH_TOKEN_TTL_SECONDS", str(8 * 60 * 60))
+            ),
+            require_auth=os.getenv("BI_REQUIRE_AUTH", "false").lower()
+            in {"1", "true", "yes"},
+            demo_password=os.getenv("BI_DEMO_PASSWORD", "bi-agent-demo"),
+            web_origins=tuple(
+                item.strip()
+                for item in os.getenv(
+                    "BI_WEB_ORIGINS",
+                    "http://localhost:3101,http://127.0.0.1:3101",
+                ).split(",")
+                if item.strip()
+            ),
+        )

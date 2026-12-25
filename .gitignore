@@ -1,0 +1,141 @@
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.template
+*.local
+*.pem
+
+# Python bytecode and tooling caches
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.tox/
+.nox/
+.pyre/
+.pytype/
+.dmypy.json
+dmypy.json
+
+# Python tests, coverage, and reports
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+*.py.cover
+coverage/
+htmlcov/
+nosetests.xml
+junit*.xml
+test-results/
+
+# Python packaging and build output
+build/
+dist/
+downloads/
+eggs/
+.eggs/
+/lib/
+/lib64/
+parts/
+sdist/
+wheels/
+*.egg
+*.egg-info/
+.installed.cfg
+MANIFEST
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Node.js dependencies, build output, and generated files
+node_modules/
+.next/
+out/
+build/
+.turbo/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+.eslintcache
+.stylelintcache
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Frontend tests and coverage
+.nyc_output/
+playwright-report/
+blob-report/
+
+# Local runtime state
+/var/
+/uploads/
+/logs/
+*.log
+*.log.*
+*.pid
+
+# Database and analytical-store job files
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3-journal
+*.sqlite3-shm
+*.sqlite3-wal
+*.duckdb.wal
+
+# Documentation and notebook build output
+docs/_build/
+docs/build/
+site/
+.docusaurus/
+.ipynb_checkpoints/
+
+# Local caches and temporary files
+/.cache/
+/.tmp/
+.tmp/
+tmp/
+temp/
+*.bak
+*.swp
+*.swo
+*~
+
+# Editors and operating-system metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local AI coding-assistant state
+AGENTS.md
+.claude/
+.codex/
+.cursor/
+.continue/
+.codeium/
+.opencode/
+.windsurf/
+.aider*
+
+# Keep committed configuration, lock files, test sources, and test configuration.
+# Examples: pyproject.toml, uv.lock, package-lock.json, pytest.ini, tsconfig.json.

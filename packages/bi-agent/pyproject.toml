@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bi-agent-runtime"
+version = "0.1.0"
+description = "Chat orchestration for the bi-agent vertical slice"
+requires-python = ">=3.10"
+dependencies = [
+    "bi-analysis",
+    "bi-contracts",
+    "bi-knowledge",
+    "bi-query",
+    "bi-semantic",
+    "bi-visual",
+    "sqlalchemy>=2.0.0,<3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bi_agent"]

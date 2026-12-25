@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bi-agent-worker"
+version = "0.1.0"
+description = "Background worker for scheduled robots and BI jobs"
+requires-python = ">=3.10"
+dependencies = [
+    "bi-agent-api",
+    "bi-agent-runtime",
+    "bi-contracts",
+]
+
+[project.scripts]
+bi-agent-worker = "bi_agent_worker.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bi_agent_worker"]

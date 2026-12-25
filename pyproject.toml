@@ -1,0 +1,71 @@
+[project]
+name = "bi-agent"
+version = "0.1.0"
+description = "AI-native business intelligence platform"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "bi-agent-api",
+    "bi-agent-runtime",
+    "bi-agent-worker",
+    "bi-analysis",
+    "bi-catalog",
+    "bi-contracts",
+    "bi-governance",
+    "bi-knowledge",
+    "bi-lineage",
+    "bi-platform",
+    "bi-products",
+    "bi-query",
+    "bi-semantic",
+    "bi-visual",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=0.1.0",
+    "mypy>=1.15.0",
+    "pytest>=8.3.0",
+    "ruff>=0.9.1",
+]
+
+[tool.uv.workspace]
+members = ["apps/api", "apps/worker", "packages/*"]
+
+[tool.uv.sources]
+bi-agent-api = { workspace = true }
+bi-agent-runtime = { workspace = true }
+bi-agent-worker = { workspace = true }
+bi-analysis = { workspace = true }
+bi-catalog = { workspace = true }
+bi-contracts = { workspace = true }
+bi-governance = { workspace = true }
+bi-knowledge = { workspace = true }
+bi-lineage = { workspace = true }
+bi-platform = { workspace = true }
+bi-products = { workspace = true }
+bi-query = { workspace = true }
+bi-semantic = { workspace = true }
+bi-visual = { workspace = true }
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"apps/api/src/bi_agent_api/app.py" = ["B008"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers --import-mode=importlib"
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+warn_unused_configs = true

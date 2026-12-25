@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bi-semantic"
+version = "0.1.0"
+description = "Semantic models, metric versions, and SQL compilation"
+requires-python = ">=3.10"
+dependencies = [
+    "bi-contracts",
+    "sqlalchemy>=2.0.0,<3",
+    "sqlglot>=27.0.0,<30",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bi_semantic"]

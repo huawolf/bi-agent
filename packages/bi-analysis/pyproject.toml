@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bi-analysis"
+version = "0.1.0"
+description = "Deterministic comparison, contribution analysis, and reports"
+requires-python = ">=3.10"
+dependencies = [
+    "bi-contracts",
+    "bi-query",
+    "bi-semantic",
+    "sqlalchemy>=2.0.0,<3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bi_analysis"]
