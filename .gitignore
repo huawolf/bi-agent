@@ -137,5 +137,8 @@ AGENTS.md
 .windsurf/
 .aider*
 
+# Local design documents
+/docs/design/overall-design.md
+
 # Keep committed configuration, lock files, test sources, and test configuration.
 # Examples: pyproject.toml, uv.lock, package-lock.json, pytest.ini, tsconfig.json.

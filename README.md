@@ -142,10 +142,8 @@ npm run build
 - `apps/worker`: Background task entry point.
 - `apps/web`: Next.js analytics portal.
 
-## Documentation and contributing
+## Contributing and security
 
-- [Documentation](docs/README.md): Public documentation index.
-- [Overall design](docs/design/overall-design.md): Product scope, architecture boundaries, query protocols, module responsibilities, and roadmap.
 - [Contributing guide](CONTRIBUTING.md): Development setup, quality checks, documentation requirements, and submission guidance.
 - [Security policy](SECURITY.md): Vulnerability reporting and security scope.
 

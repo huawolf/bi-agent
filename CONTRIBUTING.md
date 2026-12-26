@@ -4,10 +4,7 @@ Thank you for your interest in `bi-agent`. Bug reports, documentation improvemen
 
 ## Before you start
 
-Read the following documents before contributing:
-
-- [README](README.md): Product capabilities, local setup, and configuration.
-- [Overall design](docs/design/overall-design.md): Product scope, query protocols, and module responsibilities.
+Read the [README](README.md) for product capabilities, local setup, and configuration before contributing.
 
 For substantial changes to product design, public contracts, or cross-module dependencies, open an issue describing the use case, proposed approach, and impact before implementing the change.
 
