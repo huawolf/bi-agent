@@ -14,6 +14,7 @@ import duckdb
 from bi_contracts import (
     DataType,
     DimensionDefinition,
+    DimensionValueDefinition,
     FilterExpr,
     FilterOperator,
     MetricAggregation,
@@ -1512,12 +1513,47 @@ def _dimension(
     description: str,
     synonyms: list[str] | None = None,
 ) -> DimensionDefinition:
+    known_values = {
+        "channel": tuple(item[0] for item in _CHANNEL_WEIGHTS),
+        "region": tuple(dict.fromkeys(spec[0] for spec in _CITY_SPECS)),
+        "city": _CITIES,
+        "warehouse": tuple(item[3] for item in _WAREHOUSES),
+        "device_platform": tuple(item[0] for item in _DEVICE_PLATFORMS),
+        "customer_segment": _SEGMENTS,
+        "household_type": _HOUSEHOLDS,
+        "acquisition_channel": _ACQUISITIONS,
+        "weather": _WEATHER,
+        "campaign_type": _CAMPAIGNS,
+        "coupon_type": _COUPONS,
+        "payment_method": _PAYMENTS,
+        "delivery_slot": tuple(item[0] for item in _SLOTS),
+        "placement": _PLACEMENTS,
+        "audience_type": _AUDIENCES,
+        "rider_type": _RIDER_TYPES,
+        "vehicle_type": _VEHICLES,
+        "shift_name": _SHIFTS,
+        "sourcing_type": _SOURCING_TYPES,
+        "product_category": tuple(spec[0] for spec in _CATEGORY_SPECS),
+        "subcategory": tuple(
+            subcategory for spec in _CATEGORY_SPECS for subcategory in spec[1]
+        ),
+    }.get(name, ())
     return DimensionDefinition(
         name=name,
         expression=expression or name,
         data_type=data_type,
         description=description,
         synonyms=synonyms or [],
+        values=[
+            DimensionValueDefinition(
+                value=value,
+                aliases=(["华东大区"] if name == "region" and value == "华东" else []),
+                hierarchy_path=(
+                    ["区域", value] if name == "region" else [description, value]
+                ),
+            )
+            for value in known_values
+        ],
     )
 
 

@@ -1,6 +1,7 @@
 """Chat turn orchestration and structured SSE event generation."""
 
-from collections.abc import Callable, Iterator
+import asyncio
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -8,6 +9,10 @@ from bi_analysis import AnalysisService, ReportService
 from bi_contracts import (
     ActionBlock,
     AnalysisBlock,
+    AnalysisEvent,
+    AnalysisEventType,
+    AnalysisPlan,
+    AnalysisRunStatus,
     ArtifactRefBlock,
     BiAgentError,
     ChartBlock,
@@ -18,7 +23,10 @@ from bi_contracts import (
     ChatStreamEventType,
     ChatTurn,
     ComparisonRequest,
+    CompiledSqlSnapshot,
     Conversation,
+    ConversationSummary,
+    ExecutionBudget,
     KnowledgeQuestion,
     MessageBlock,
     NotFoundError,
@@ -30,7 +38,11 @@ from bi_contracts import (
     SavedView,
     SaveViewRequest,
     SourcesBlock,
+    SubAgentContext,
+    SubAgentResult,
     TableBlock,
+    TaskNode,
+    TaskStatus,
     TextBlock,
 )
 from bi_knowledge import KnowledgeService
@@ -42,6 +54,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from bi_agent.planner import QuestionPlanner
+from bi_agent.scheduler import AnalysisScheduler
 
 metadata = MetaData()
 
@@ -85,6 +98,7 @@ class ChatService:
         self._report_service = report_service
         self._on_view_saved = on_view_saved
         self._availability_provider = availability_provider
+        self._scheduler = AnalysisScheduler(max_parallel=2)
         metadata.create_all(engine)
         self._engine = engine
 
@@ -152,6 +166,17 @@ class ChatService:
                 message=str(exc),
             )
             return
+
+        for analysis_event in turn.analysis_events:
+            yield render_sse(
+                ChatStreamEvent(
+                    event=ChatStreamEventType(analysis_event.event.value),
+                    event_id=str(uuid4()),
+                    turn_id=turn_id,
+                    conversation_id=conversation_id,
+                    analysis_event=analysis_event,
+                )
+            )
 
         for block in turn.blocks:
             yield render_sse(
@@ -223,6 +248,48 @@ class ChatService:
             updated_at=turns[-1].created_at,
         )
 
+    def list_conversations(
+        self,
+        *,
+        owner: str | None,
+    ) -> list[ConversationSummary]:
+        query = chat_turns.select()
+        if owner is not None:
+            query = query.where(chat_turns.c.owner == owner)
+        with Session(self._engine) as session:
+            rows = session.execute(query).mappings().all()
+        grouped: dict[str, list[ChatTurn]] = {}
+        for row in rows:
+            turn = ChatTurn.model_validate(dict(row)["response"])
+            grouped.setdefault(turn.conversation_id, []).append(turn)
+        summaries: list[ConversationSummary] = []
+        for conversation_id, turns in grouped.items():
+            ordered = sorted(turns, key=lambda item: item.created_at)
+            first = ordered[0]
+            latest = ordered[-1]
+            title = " ".join(first.user_text.split())[:80]
+            preview = _conversation_preview(latest)
+            summaries.append(
+                ConversationSummary(
+                    conversation_id=conversation_id,
+                    title=title or "新会话",
+                    preview=preview,
+                    turn_count=len(ordered),
+                    updated_at=latest.created_at,
+                )
+            )
+        return sorted(summaries, key=lambda item: item.updated_at, reverse=True)
+
+    def get_turn(self, turn_id: str, *, owner: str | None) -> ChatTurn:
+        query = chat_turns.select().where(chat_turns.c.turn_id == turn_id)
+        if owner is not None:
+            query = query.where(chat_turns.c.owner == owner)
+        with Session(self._engine) as session:
+            row = session.execute(query).mappings().one_or_none()
+        if row is None:
+            raise NotFoundError("chat_turn_not_found", f"Turn {turn_id} not found")
+        return ChatTurn.model_validate(dict(row)["response"])
+
     def _execute_with_ids(
         self,
         request: ChatRequest,
@@ -232,38 +299,170 @@ class ChatService:
         conversation_id: str,
         turn_id: str,
     ) -> ChatTurn:
-        mode = self._resolve_mode(request)
-        if mode is ChatMode.KNOWLEDGE:
-            turn = self._knowledge_turn(
-                request,
-                owner=owner,
-                conversation_id=conversation_id,
-                turn_id=turn_id,
+        prepared: dict[str, tuple[ChatMode, ChatRequest]] = {}
+        answered: dict[str, ChatTurn] = {}
+        failures: dict[str, BiAgentError] = {}
+        prepare_task_id = "prepare_question"
+        answer_task_id = "answer_question"
+
+        async def prepare_task(
+            context: SubAgentContext,
+            node: TaskNode,
+        ) -> SubAgentResult:
+            del context, node
+
+            def execute() -> SubAgentResult:
+                mode = self._resolve_mode(request)
+                prepared["value"] = (
+                    mode,
+                    self._prepare_request(
+                        request,
+                        mode=mode,
+                        owner=owner,
+                        principal=principal,
+                        conversation_id=conversation_id,
+                    ),
+                )
+                return SubAgentResult(
+                    task_id=prepare_task_id,
+                    status=TaskStatus.SUCCEEDED,
+                    summary="问题分类和语义映射已完成",
+                    conclusion={"mode": mode.value},
+                )
+
+            try:
+                return await asyncio.to_thread(execute)
+            except BiAgentError as exc:
+                failures[prepare_task_id] = exc
+                raise
+
+        async def answer_task(
+            context: SubAgentContext,
+            node: TaskNode,
+        ) -> SubAgentResult:
+            del context, node
+
+            def execute() -> SubAgentResult:
+                mode, mapped_request = prepared["value"]
+                if mode is ChatMode.KNOWLEDGE:
+                    turn = self._knowledge_turn(
+                        mapped_request,
+                        owner=owner,
+                        conversation_id=conversation_id,
+                        turn_id=turn_id,
+                    )
+                elif mode is ChatMode.ANALYSIS:
+                    turn = self._analysis_turn(
+                        mapped_request,
+                        owner=owner,
+                        principal=principal,
+                        conversation_id=conversation_id,
+                        turn_id=turn_id,
+                    )
+                elif mode is ChatMode.REPORT:
+                    turn = self._report_turn(
+                        mapped_request,
+                        owner=owner,
+                        principal=principal,
+                        conversation_id=conversation_id,
+                        turn_id=turn_id,
+                    )
+                else:
+                    turn = self._query_turn(
+                        mapped_request,
+                        owner=owner,
+                        principal=principal,
+                        conversation_id=conversation_id,
+                        turn_id=turn_id,
+                    )
+                answered["value"] = turn
+                return SubAgentResult(
+                    task_id=answer_task_id,
+                    status=TaskStatus.SUCCEEDED,
+                    summary="问题已通过受控能力执行",
+                    conclusion={"mode": mode.value},
+                    evidence_ids=_turn_evidence_ids(turn),
+                )
+
+            try:
+                return await asyncio.to_thread(execute)
+            except BiAgentError as exc:
+                failures[answer_task_id] = exc
+                raise
+
+        plan = AnalysisPlan(
+            plan_id=f"chat:{turn_id}",
+            intent="data_agent_question",
+            question=request.message,
+            budget=ExecutionBudget(
+                max_parallel=2,
+                max_subtasks=2,
+                max_depth=1,
+                timeout_seconds=120.0,
+            ),
+            nodes=[
+                TaskNode(
+                    task_id=prepare_task_id,
+                    kind="semantic_mapping",
+                    title="理解问题并绑定语义查询",
+                    allowed_tools=["semantic_mapping"],
+                    budget=ExecutionBudget(
+                        max_parallel=1,
+                        max_subtasks=1,
+                        max_depth=1,
+                        timeout_seconds=120.0,
+                    ),
+                ),
+                TaskNode(
+                    task_id=answer_task_id,
+                    kind="controlled_capability_execution",
+                    title="执行受控查询、分析或知识任务",
+                    depends_on=[prepare_task_id],
+                    allowed_tools=["semantic_query"],
+                    budget=ExecutionBudget(
+                        max_parallel=1,
+                        max_subtasks=1,
+                        max_depth=1,
+                        timeout_seconds=60.0,
+                    ),
+                ),
+            ],
+        )
+        scheduler_principal = principal or Principal(
+            user_id=owner or "anonymous",
+            roles=[],
+        )
+        scheduled = self._scheduler.execute(
+            plan,
+            {
+                prepare_task_id: prepare_task,
+                answer_task_id: answer_task,
+            },
+            principal=scheduler_principal,
+            parent_run_id=turn_id,
+        )
+        if scheduled.run.status is not AnalysisRunStatus.SUCCEEDED:
+            failure = failures.get(answer_task_id) or failures.get(prepare_task_id)
+            if failure is not None:
+                raise failure
+            task_errors = {
+                task_id: result.error_code
+                for task_id, result in scheduled.run.task_results.items()
+                if result.error_code
+            }
+            raise BiAgentError(
+                "analysis_run_failed",
+                "数据 Agent 调度任务失败：" + str(task_errors),
+                status_code=500,
             )
-        elif mode is ChatMode.ANALYSIS:
-            turn = self._analysis_turn(
-                request,
-                owner=owner,
-                principal=principal,
-                conversation_id=conversation_id,
-                turn_id=turn_id,
+        turn = answered.get("value")
+        if turn is None:
+            raise BiAgentError(
+                "analysis_run_incomplete",
+                "数据 Agent 没有生成最终回答",
+                status_code=500,
             )
-        elif mode is ChatMode.REPORT:
-            turn = self._report_turn(
-                request,
-                owner=owner,
-                principal=principal,
-                conversation_id=conversation_id,
-                turn_id=turn_id,
-            )
-        else:
-            turn = self._query_turn(
-                request,
-                owner=owner,
-                principal=principal,
-                conversation_id=conversation_id,
-                turn_id=turn_id,
-            )
+        turn = turn.model_copy(update={"analysis_events": list(scheduled.events)})
         self._save_turn(turn, owner=owner)
         return turn
 
@@ -280,9 +479,16 @@ class ChatService:
         if query_spec is None:
             previous = self._previous_query_spec(conversation_id, owner)
             if previous is not None and _looks_like_follow_up(request.message):
-                query_spec = self._planner.revise(request.message, previous)
+                query_spec = self._planner.revise(
+                    request.message,
+                    previous,
+                    principal=principal,
+                )
             else:
-                query_spec = self._planner.plan(request.message)
+                query_spec = self._planner.plan(
+                    request.message,
+                    principal=principal,
+                )
         result = self._query_service.execute(
             query_spec,
             requested_by=owner,
@@ -320,9 +526,7 @@ class ChatService:
         ]
         saved_view: SavedView | None = None
         if request.save_to_workspace:
-            versions = {
-                item.metric_id: item.version for item in result.metric_versions
-            }
+            versions = {item.metric_id: item.version for item in result.metric_versions}
             pinned_query_spec = query_spec.model_copy(
                 update={
                     "metrics": [
@@ -374,6 +578,9 @@ class ChatService:
             blocks=blocks,
             result=result,
             saved_view=saved_view,
+            sql_snapshots=self._sql_snapshots(
+                [(result.query_run_id, "requested_query")]
+            ),
             created_at=utc_now(),
         )
 
@@ -423,15 +630,17 @@ class ChatService:
                 "Analysis service is not configured",
                 status_code=503,
             )
-        comparison = self._comparison_request(request)
+        comparison = self._comparison_request(request, principal)
         analysis = self._analysis_service.compare(
             comparison,
             principal=principal,
         )
+        analysis_events = _analysis_events(analysis)
         return ChatTurn(
             turn_id=turn_id,
             conversation_id=conversation_id,
             user_text=request.message,
+            comparison_request=comparison,
             blocks=[
                 TextBlock(
                     block_id=str(uuid4()),
@@ -442,6 +651,12 @@ class ChatService:
                     analysis=analysis,
                 ),
             ],
+            sql_snapshots=self._sql_snapshots(
+                (item.query_run_id, item.summary or "analysis_query")
+                for item in analysis.evidence
+                if item.query_run_id is not None
+            ),
+            analysis_events=analysis_events,
             created_at=utc_now(),
         )
 
@@ -460,7 +675,7 @@ class ChatService:
                 "Report service is not configured",
                 status_code=503,
             )
-        comparison = self._comparison_request(request)
+        comparison = self._comparison_request(request, principal)
         title = request.message.strip()[:120]
         report = self._report_service.generate(
             ReportGenerateRequest(
@@ -476,6 +691,7 @@ class ChatService:
             turn_id=turn_id,
             conversation_id=conversation_id,
             user_text=request.message,
+            comparison_request=comparison,
             blocks=[
                 TextBlock(
                     block_id=str(uuid4()),
@@ -488,13 +704,55 @@ class ChatService:
                     summary=summary,
                 ),
             ],
+            sql_snapshots=self._sql_snapshots(
+                (item.query_run_id, item.summary or "report_analysis_query")
+                for item in report.analysis.evidence
+                if item.query_run_id is not None
+            ),
             created_at=utc_now(),
         )
 
-    def _comparison_request(self, request: ChatRequest) -> ComparisonRequest:
+    def _comparison_request(
+        self,
+        request: ChatRequest,
+        principal: Principal | None,
+    ) -> ComparisonRequest:
         return request.comparison_request or self._planner.plan_comparison(
-            request.message
+            request.message,
+            principal=principal,
         )
+
+    def _prepare_request(
+        self,
+        request: ChatRequest,
+        *,
+        mode: ChatMode,
+        owner: str | None,
+        principal: Principal | None,
+        conversation_id: str,
+    ) -> ChatRequest:
+        if mode is ChatMode.QUERY and request.query_spec is None:
+            query_spec = None
+            previous = self._previous_query_spec(conversation_id, owner)
+            if previous is not None and _looks_like_follow_up(request.message):
+                query_spec = self._planner.revise(
+                    request.message,
+                    previous,
+                    principal=principal,
+                )
+            else:
+                query_spec = self._planner.plan(
+                    request.message,
+                    principal=principal,
+                )
+            return request.model_copy(update={"query_spec": query_spec})
+        if mode in {ChatMode.ANALYSIS, ChatMode.REPORT}:
+            comparison = request.comparison_request or self._planner.plan_comparison(
+                request.message,
+                principal=principal,
+            )
+            return request.model_copy(update={"comparison_request": comparison})
+        return request
 
     def _resolve_mode(self, request: ChatRequest) -> ChatMode:
         if request.mode is not ChatMode.AUTO:
@@ -544,6 +802,37 @@ class ChatService:
             labels[selection.output_name] = dimension.description or dimension.name
         return labels
 
+    def _sql_snapshots(
+        self,
+        references: Iterable[tuple[str, str]],
+    ) -> list[CompiledSqlSnapshot]:
+        snapshots: list[CompiledSqlSnapshot] = []
+        seen: set[str] = set()
+        for query_run_id, purpose in references:
+            if query_run_id in seen:
+                continue
+            seen.add(query_run_id)
+            run = self._query_service.get_run(query_run_id)
+            compiled = run.compiled_query
+            if compiled is None:
+                raise BiAgentError(
+                    "query_sql_unavailable",
+                    f"Query {query_run_id} has no compiled SQL snapshot",
+                    status_code=500,
+                )
+            snapshots.append(
+                CompiledSqlSnapshot(
+                    query_run_id=query_run_id,
+                    purpose=purpose,
+                    dialect=compiled.dialect,
+                    sql=compiled.sql,
+                    parameters=compiled.parameters,
+                    metric_versions=compiled.applied_metric_versions,
+                    compiled_at=run.created_at,
+                )
+            )
+        return snapshots
+
     def _save_turn(self, turn: ChatTurn, *, owner: str | None) -> None:
         with Session(self._engine) as session:
             session.execute(
@@ -581,6 +870,27 @@ def _failed_event(
             error_message=message,
         )
     )
+
+
+def _turn_evidence_ids(turn: ChatTurn) -> list[str]:
+    evidence_ids: list[str] = []
+    if turn.result is not None:
+        evidence_ids.append(turn.result.query_run_id)
+    for block in turn.blocks:
+        if isinstance(block, AnalysisBlock):
+            evidence_ids.extend(item.evidence_id for item in block.analysis.evidence)
+        elif isinstance(block, ReportBlock):
+            evidence_ids.append(block.report_id)
+        elif isinstance(block, TableBlock):
+            evidence_ids.append(block.query_run_id)
+    return list(dict.fromkeys(evidence_ids))
+
+
+def _conversation_preview(turn: ChatTurn) -> str:
+    for block in reversed(turn.blocks):
+        if isinstance(block, TextBlock):
+            return " ".join(block.content.split())[:160]
+    return " ".join(turn.user_text.split())[:160]
 
 
 def _text_fragments(text: str, size: int = 24) -> list[str]:
@@ -632,3 +942,49 @@ def _result_summary(
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _analysis_events(analysis: object) -> list[AnalysisEvent]:
+    from bi_contracts import AnalysisResult
+
+    if not isinstance(analysis, AnalysisResult):
+        return []
+    evidence_ids = [item.evidence_id for item in analysis.evidence]
+    return [
+        AnalysisEvent(
+            event=AnalysisEventType.ANALYSIS_STARTED,
+            run_id=analysis.analysis_run_id,
+            sequence=1,
+            message="开始分析指标期间变化",
+        ),
+        AnalysisEvent(
+            event=AnalysisEventType.TASK_STARTED,
+            run_id=analysis.analysis_run_id,
+            sequence=2,
+            task_id="period_comparison",
+            title="读取当前期与基线期",
+            status=TaskStatus.RUNNING,
+        ),
+        AnalysisEvent(
+            event=AnalysisEventType.TASK_COMPLETED,
+            run_id=analysis.analysis_run_id,
+            sequence=3,
+            task_id="period_comparison",
+            title="完成维度贡献计算",
+            status=TaskStatus.SUCCEEDED,
+            evidence_ids=evidence_ids,
+        ),
+        AnalysisEvent(
+            event=AnalysisEventType.EVIDENCE_CREATED,
+            run_id=analysis.analysis_run_id,
+            sequence=4,
+            evidence_ids=evidence_ids,
+        ),
+        AnalysisEvent(
+            event=AnalysisEventType.ANALYSIS_COMPLETED,
+            run_id=analysis.analysis_run_id,
+            sequence=5,
+            status=TaskStatus.SUCCEEDED,
+            evidence_ids=evidence_ids,
+        ),
+    ]

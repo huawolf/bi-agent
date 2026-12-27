@@ -24,6 +24,7 @@ __pycache__/
 dmypy.json
 
 # Python tests, coverage, and reports
+tests/
 .coverage
 .coverage.*
 coverage.xml

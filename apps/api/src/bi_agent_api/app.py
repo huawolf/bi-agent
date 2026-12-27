@@ -11,13 +11,17 @@ from bi_contracts import (
     AccessGroupMember,
     AccessGroupMemberCreateRequest,
     AccessRequirement,
+    AnalysisBlock,
     AuthSession,
     BiAgentError,
     CatalogSnapshot,
+    ChatAnalysisSaveRequest,
     ChatAvailability,
     ChatRequest,
+    ChatTurn,
     ComparisonRequest,
     Conversation,
+    ConversationSummary,
     CustomDashboardDetail,
     CustomDashboardSummary,
     DashboardCreateRequest,
@@ -52,13 +56,16 @@ from bi_contracts import (
     Principal,
     QueryRun,
     QuerySpec,
+    ReportBlock,
     ReportDocument,
     ReportGenerateRequest,
     ResourcePolicy,
     ResourcePolicyCreateRequest,
     ResultSet,
     Robot,
+    RobotCapability,
     RobotCreateRequest,
+    RobotDefinition,
     RobotRun,
     RowPolicy,
     RowPolicyCreateRequest,
@@ -996,7 +1003,7 @@ def create_app(
             return [
                 robot
                 for robot in runtime.robot_service.list()
-                if robot.definition.enabled
+                if robot.definition.enabled and robot.definition.visible_on_dashboard
             ]
         return runtime.robot_service.list(owner=principal.user_id)
 
@@ -1067,6 +1074,64 @@ def create_app(
             },
         )
 
+    @application.post(
+        "/api/v1/chat/turns/{turn_id}/save-analysis",
+        response_model=Robot,
+    )
+    def save_chat_analysis(
+        turn_id: str,
+        payload: ChatAnalysisSaveRequest | None = None,
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> Robot:
+        publish_to_dashboard = (
+            payload.publish_to_dashboard if payload is not None else True
+        )
+        turn = runtime.chat_service.get_turn(turn_id, owner=principal.user_id)
+        existing = next(
+            (
+                robot
+                for robot in runtime.robot_service.list(owner=principal.user_id)
+                if robot.definition.source_turn_id == turn_id
+            ),
+            None,
+        )
+        if existing is None:
+            definition = _robot_definition_from_turn(
+                turn,
+                publish_to_dashboard=publish_to_dashboard,
+            )
+            existing = runtime.robot_service.create(
+                RobotCreateRequest(definition=definition),
+                owner=principal.user_id,
+            )
+            runtime.lineage_service.record_robot(existing)
+        elif existing.definition.visible_on_dashboard != publish_to_dashboard:
+            existing = runtime.robot_service.set_dashboard_visibility(
+                existing.robot_id,
+                publish_to_dashboard,
+            )
+        settings = runtime.personal_dashboard_settings_service.get(
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+        )
+        if settings.configured:
+            robot_ids = list(settings.robot_ids)
+            if publish_to_dashboard and existing.robot_id not in robot_ids:
+                robot_ids.append(existing.robot_id)
+            elif not publish_to_dashboard:
+                robot_ids = [item for item in robot_ids if item != existing.robot_id]
+            if robot_ids != settings.robot_ids:
+                runtime.personal_dashboard_settings_service.update(
+                    PersonalDashboardSettingsUpdate(
+                        dashboard_ids=settings.dashboard_ids,
+                        robot_ids=robot_ids,
+                    ),
+                    tenant_id=principal.tenant_id,
+                    user_id=principal.user_id,
+                )
+        return existing
+
     @application.get(
         "/api/v1/chat/availability",
         response_model=ChatAvailability,
@@ -1076,6 +1141,16 @@ def create_app(
         principal: Principal = Depends(_principal),
     ) -> ChatAvailability:
         return runtime.chat_service.get_availability()
+
+    @application.get(
+        "/api/v1/conversations",
+        response_model=list[ConversationSummary],
+    )
+    def list_conversations(
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> list[ConversationSummary]:
+        return runtime.chat_service.list_conversations(owner=principal.user_id)
 
     @application.get(
         "/api/v1/conversations/{conversation_id}",
@@ -1092,6 +1167,45 @@ def create_app(
         )
 
     return application
+
+
+def _robot_definition_from_turn(
+    turn: ChatTurn,
+    *,
+    publish_to_dashboard: bool,
+) -> RobotDefinition:
+    question = " ".join(turn.user_text.split())
+    name = question[:120]
+    if turn.query_spec is not None:
+        capability = RobotCapability.QUERY
+    elif turn.comparison_request is not None and any(
+        isinstance(block, ReportBlock) for block in turn.blocks
+    ):
+        capability = RobotCapability.REPORT
+    elif turn.comparison_request is not None and any(
+        isinstance(block, AnalysisBlock) for block in turn.blocks
+    ):
+        capability = RobotCapability.ANALYSIS
+    else:
+        raise BiAgentError(
+            "analysis_mapping_required",
+            "当前回答没有可保存的受控 SQL 映射。",
+            status_code=422,
+        )
+    description = f"保存自数据 Agent 对话，包含 {len(turn.sql_snapshots)} 条 SQL 快照"
+    return RobotDefinition(
+        name=name,
+        description=description,
+        question=turn.user_text,
+        source_turn_id=turn.turn_id,
+        capability=capability,
+        instruction=turn.user_text,
+        query_spec=turn.query_spec,
+        comparison_request=turn.comparison_request,
+        sql_snapshots=turn.sql_snapshots,
+        visible_on_dashboard=publish_to_dashboard,
+        enabled=True,
+    )
 
 
 def _runtime(request: Request) -> Runtime:

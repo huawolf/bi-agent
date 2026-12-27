@@ -4,23 +4,28 @@ import Link from "next/link";
 import { FormEvent, useEffect, useRef, useState } from "react";
 
 import {
-  createDashboard,
   getChatAvailability,
+  getConversation,
+  getConversations,
   getDataSources,
   getMetrics,
-  publishDashboard,
-  saveView,
+  getRobots,
+  runRobot,
+  saveAnalysisTurn,
   streamChat,
 } from "@/lib/api";
 import type {
-  ActionBlock,
+  AnalysisResult,
   ChatAvailability,
   ChartBlock,
   ChatTurn,
-  DashboardVersion,
+  ConversationSummary,
   DataSource,
   MessageBlock,
   MetricVersion,
+  ReportDocument,
+  Robot,
+  RobotRun,
   TextBlock,
 } from "@/lib/types";
 
@@ -59,22 +64,39 @@ export function AnalysisWorkspace() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
-  const [publishOpen, setPublishOpen] = useState(false);
-  const [publishName, setPublishName] = useState("");
-  const [publishVisibility, setPublishVisibility] = useState<"private" | "tenant">(
-    "tenant",
-  );
-  const [publishing, setPublishing] = useState(false);
-  const [publishedDashboard, setPublishedDashboard] = useState<DashboardVersion>();
+  const [savingAnalysis, setSavingAnalysis] = useState(false);
+  const [savedRobot, setSavedRobot] = useState<Robot>();
+  const [publishToDashboard, setPublishToDashboard] = useState(true);
+  const [savedAnalyses, setSavedAnalyses] = useState<Robot[]>([]);
+  const [runningSavedId, setRunningSavedId] = useState<string>();
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [loadingConversationId, setLoadingConversationId] =
+    useState<string>();
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    Promise.all([getMetrics(), getDataSources(), getChatAvailability()])
-      .then(([metricItems, sourceItems, availabilityStatus]) => {
-        setMetrics(metricItems);
-        setDataSources(sourceItems);
-        setAvailability(availabilityStatus);
-      })
+    Promise.all([
+      getMetrics(),
+      getDataSources(),
+      getChatAvailability(),
+      getRobots(),
+      getConversations(),
+    ])
+      .then(
+        ([
+          metricItems,
+          sourceItems,
+          availabilityStatus,
+          robotItems,
+          conversationItems,
+        ]) => {
+          setMetrics(metricItems);
+          setDataSources(sourceItems);
+          setAvailability(availabilityStatus);
+          setSavedAnalyses(robotItems.filter(isSavedAnalysis));
+          setConversations(conversationItems);
+        },
+      )
       .catch((cause: unknown) => {
         setError(cause instanceof Error ? cause.message : "数据 Agent 初始化失败");
       });
@@ -85,16 +107,80 @@ export function AnalysisWorkspace() {
   }, [messages, streamingText]);
 
   useEffect(() => {
-    const chart = currentTurn ? findChart(currentTurn.blocks) : undefined;
-    setPublishOpen(false);
-    setPublishName(chart?.chart.title ?? "");
-    setPublishedDashboard(undefined);
+    setSavedRobot(undefined);
+    setPublishToDashboard(true);
     setNotice(undefined);
   }, [currentTurn?.turn_id]);
 
   const displayedBlocks = currentTurn?.blocks ?? liveBlocks;
   const resultTitle = findChart(displayedBlocks)?.chart.title ?? "分析结果";
   const analysisReady = availability?.available === true;
+  const canSaveAnalysis = Boolean(
+    currentTurn?.turn_id &&
+      (currentTurn.query_spec ||
+        currentTurn.comparison_request ||
+        currentTurn.blocks.some(
+          (block) =>
+            block.block_type === "analysis" || block.block_type === "report",
+        )),
+  );
+
+  async function refreshConversationList() {
+    try {
+      setConversations(await getConversations());
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "历史会话列表刷新失败",
+      );
+    }
+  }
+
+  function startNewConversation() {
+    if (loading || loadingConversationId) return;
+    setConversationId(undefined);
+    setCurrentTurn(undefined);
+    setMessages([]);
+    setLiveBlocks([]);
+    setStreamingText("");
+    setQuestion("");
+    setError(undefined);
+    setNotice(undefined);
+  }
+
+  async function openConversation(conversation: ConversationSummary) {
+    if (loading || loadingConversationId) return;
+
+    setLoadingConversationId(conversation.conversation_id);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      const detail = await getConversation(conversation.conversation_id);
+      const restoredMessages = detail.turns.flatMap<ChatMessage>((turn) => [
+        {
+          id: `${turn.turn_id}:user`,
+          role: "user",
+          content: turn.user_text,
+        },
+        {
+          id: `${turn.turn_id}:assistant`,
+          role: "assistant",
+          content: conversationAssistantContent(turn),
+        },
+      ]);
+      setConversationId(detail.conversation_id);
+      setMessages(restoredMessages);
+      setCurrentTurn(detail.turns.at(-1));
+      setLiveBlocks([]);
+      setStreamingText("");
+      setQuestion("");
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "历史会话加载失败",
+      );
+    } finally {
+      setLoadingConversationId(undefined);
+    }
+  }
 
   async function submitQuestion(event?: FormEvent, preset?: string) {
     event?.preventDefault();
@@ -112,6 +198,7 @@ export function AnalysisWorkspace() {
     ]);
 
     let blocks: MessageBlock[] = [];
+    let completed = false;
     try {
       await streamChat(
         { message: text, conversation_id: conversationId },
@@ -143,6 +230,7 @@ export function AnalysisWorkspace() {
             setLiveBlocks(blocks);
           } else if (streamEvent.event === "turn.completed" && streamEvent.response) {
             const response = streamEvent.response;
+            completed = true;
             setCurrentTurn(response);
             setLiveBlocks([]);
             const summary = response.blocks.find(
@@ -166,77 +254,69 @@ export function AnalysisWorkspace() {
     } finally {
       setLoading(false);
       setStreamingText("");
+      if (completed) void refreshConversationList();
     }
   }
 
-  async function saveTurn(action: ActionBlock, turn: ChatTurn) {
-    const chartBlock = turn.blocks.find(
-      (item): item is ChartBlock => item.block_type === "chart",
-    );
-    if (!turn.query_spec || !chartBlock) return;
-    try {
-      const saved = await saveView({
-        name: action.suggested_name ?? chartBlock.chart.title,
-        query_spec: turn.query_spec,
-        chart_spec: chartBlock.chart,
-        query_run_id: chartBlock.query_run_id,
-      });
-      setCurrentTurn({ ...turn, saved_view: saved });
-      setNotice("分析结果已保存");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "保存数据失败");
-    }
-  }
-
-  async function publishAnalysis() {
-    const chartBlock = currentTurn
-      ? findChart(currentTurn.blocks)
-      : undefined;
-    if (!currentTurn?.query_spec || !chartBlock || publishing) return;
-    setPublishing(true);
+  async function saveAnalysisResult() {
+    if (!currentTurn || savingAnalysis) return;
+    setSavingAnalysis(true);
     setError(undefined);
     setNotice(undefined);
     try {
-      let savedView = currentTurn.saved_view;
-      if (!savedView) {
-        savedView = await saveView({
-          name: publishName.trim() || chartBlock.chart.title,
-          description: "由数据 Agent 发布的固定分析查询",
-          query_spec: currentTurn.query_spec,
-          chart_spec: chartBlock.chart,
-          query_run_id: chartBlock.query_run_id,
-        });
-        setCurrentTurn({ ...currentTurn, saved_view: savedView });
-      }
-      const draft = await createDashboard({
-        name: publishName.trim() || chartBlock.chart.title,
-        description:
-          "由数据 Agent 发布，使用固定查询定义和图表配置直接执行，不调用 NL2SQL。",
-        folder: "数据 Agent 发布",
-        visibility: publishVisibility,
-        audiences: [],
-        widgets: [
-          {
-            view_id: savedView.view_id,
-            title: savedView.name,
-            column: 0,
-            row: 0,
-            width: 12,
-            height: 6,
-          },
-        ],
-      });
-      const published = await publishDashboard(
-        draft.dashboard_id,
-        "通过数据 Agent 发布",
+      const robot = await saveAnalysisTurn(
+        currentTurn.turn_id,
+        publishToDashboard,
       );
-      setPublishedDashboard(published);
-      setPublishOpen(false);
-      setNotice("分析看板已发布，可在数据大盘查看");
+      setSavedRobot(robot);
+      setSavedAnalyses((items) => [
+        robot,
+        ...items.filter((item) => item.robot_id !== robot.robot_id),
+      ]);
+      setNotice(
+        publishToDashboard
+          ? `分析结果已保存，并发布到数据大盘，包含 ${robot.definition.sql_snapshots?.length ?? 0} 条 SQL 快照`
+          : `分析结果已保存，当前不在数据大盘展示，包含 ${robot.definition.sql_snapshots?.length ?? 0} 条 SQL 快照`,
+      );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "分析看板发布失败");
+      setError(
+        cause instanceof Error ? cause.message : "保存为数字 Agent 失败",
+      );
     } finally {
-      setPublishing(false);
+      setSavingAnalysis(false);
+    }
+  }
+
+  async function runSavedAnalysis(robot: Robot) {
+    setRunningSavedId(robot.robot_id);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      const run = await runRobot(robot.robot_id);
+      if (run.status === "failed") {
+        throw new Error(run.error ?? "保存的分析运行失败");
+      }
+      const turn = turnFromRobotRun(robot, run);
+      setCurrentTurn(turn);
+      setLiveBlocks([]);
+      setMessages((items) => [
+        ...items,
+        {
+          id: `${run.run_id}:question`,
+          role: "user",
+          content: robot.definition.question ?? robot.definition.name,
+        },
+        {
+          id: run.run_id,
+          role: "assistant",
+          content: "已运行保存的分析查询，结果已更新到右侧。",
+        },
+      ]);
+      setNotice("保存的分析已重新运行");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "运行保存的分析失败");
+    } finally {
+      setRunningSavedId(undefined);
     }
   }
 
@@ -271,129 +351,114 @@ export function AnalysisWorkspace() {
         <div className="success-banner">
           <Icon name="check" size={16} />
           {notice}
-          {publishedDashboard ? (
+          {savedRobot ? (
             <Link href="/dashboards">查看数据大盘</Link>
           ) : null}
         </div>
       ) : null}
 
+      <section className="surface-card analysis-library-card">
+        <div className="card-heading compact-heading">
+          <div>
+            <span className="section-kicker">SAVED ANALYSES</span>
+            <h2>保存的分析结果</h2>
+            <p>点击条目会直接重新执行保存的 SQL，不再调用 LLM。</p>
+          </div>
+          <span className="count-badge">{savedAnalyses.length} 条</span>
+        </div>
+        {savedAnalyses.length ? (
+          <div className="analysis-library-grid">
+            {savedAnalyses.map((robot) => (
+              <article key={robot.robot_id}>
+                <div>
+                  <strong>
+                    {robot.definition.question || robot.definition.name}
+                  </strong>
+                  <small>
+                    {capabilityLabel(robot.definition.capability)} ·{" "}
+                    {robot.definition.sql_snapshots?.length ?? 0} 条 SQL ·{" "}
+                    {robot.definition.visible_on_dashboard === false
+                      ? "仅保存"
+                      : "数据大盘可见"}
+                  </small>
+                </div>
+                <button
+                  className="button button-secondary"
+                  disabled={runningSavedId === robot.robot_id}
+                  onClick={() => void runSavedAnalysis(robot)}
+                  type="button"
+                >
+                  <Icon name="play" size={14} />
+                  {runningSavedId === robot.robot_id ? "运行中" : "运行 SQL"}
+                </button>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p className="muted-copy">
+            完成一次问数或分析后，点击下方“保存分析结果”即可在这里再次运行。
+          </p>
+        )}
+      </section>
+
       <section className="analysis-layout">
-        <div className="analysis-canvas-card">
-          <div className="card-heading">
+        <aside className="analysis-sessions-card" aria-label="历史会话">
+          <div className="session-panel-heading">
             <div>
-              <span className="section-kicker">RESULT CANVAS</span>
-              <h2>{resultTitle}</h2>
+              <span className="section-kicker">HISTORY</span>
+              <h2>历史会话</h2>
             </div>
-            {currentTurn?.result ? (
-              <span className="run-meta">
-                {currentTurn.result.execution_time_ms} ms · {currentTurn.result.metric_versions[0]?.citation}
-              </span>
-            ) : currentTurn ? (
-              <span className="run-meta">已完成</span>
-            ) : (
-              <span className="run-meta">等待问题</span>
-            )}
+            <button
+              className="session-new-button"
+              disabled={loading || Boolean(loadingConversationId)}
+              onClick={startNewConversation}
+              type="button"
+            >
+              <span aria-hidden="true">+</span>
+              新会话
+            </button>
           </div>
 
-          {displayedBlocks.length ? (
-            <ResultCanvas blocks={displayedBlocks} onSave={saveTurn} turn={currentTurn} />
-          ) : (
-            <div className="analysis-empty">
-              <div className="analysis-empty-visual">
-                <span className="visual-ring ring-one" />
-                <span className="visual-ring ring-two" />
-                <span className="visual-core">
-                  <Icon name="analysis" size={25} />
-                </span>
-              </div>
-              <span className="section-kicker">START WITH A QUESTION</span>
-              <h2>
-                {availability && !availability.available
-                  ? "数据 Agent 暂不可用"
-                  : "从一个业务问题开始"}
-              </h2>
-              <p>
-                {availability && !availability.available
-                  ? availability.message
-                  : "所有回答都由 LLM 生成结构化查询，再经过已发布指标、语义模型和权限策略校验。"}
-              </p>
-              {availability && !availability.available ? (
-                <div className="analysis-unavailable" role="status">
-                  <strong>需要管理员启用 LLM</strong>
-                  <span>问数、知识咨询、归因分析和报告生成将保持停用。</span>
-                </div>
-              ) : (
-                <div className="example-grid">
-                  {EXAMPLES.map((example) => (
-                    <button
-                      disabled={loading || !analysisReady}
-                      key={example.question}
-                      onClick={() => void submitQuestion(undefined, example.question)}
-                      type="button"
-                    >
-                      <span>{example.label}</span>
-                      <strong>{example.question}</strong>
-                      <Icon name="arrow" size={15} />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {currentTurn?.query_spec && findChart(currentTurn.blocks) ? (
-            <section className="analysis-publish-panel">
-              <div>
-                <span className="section-kicker">PUBLISH SETTINGS</span>
-                <h3>发布到数据大盘</h3>
-                <p>使用当前固定的查询定义和图表配置直接执行，不调用 NL2SQL。</p>
-              </div>
-              <label className="publish-toggle">
-                <input
-                  checked={publishOpen}
-                  disabled={Boolean(publishedDashboard)}
-                  onChange={(event) => setPublishOpen(event.target.checked)}
-                  type="checkbox"
-                />
-                <span>{publishedDashboard ? "已发布" : "启用发布"}</span>
-              </label>
-              {publishOpen ? (
-                <div className="analysis-publish-form">
-                  <label>
-                    看板名称
-                    <input
-                      onChange={(event) => setPublishName(event.target.value)}
-                      value={publishName}
-                    />
-                  </label>
-                  <label>
-                    可见范围
-                    <select
-                      onChange={(event) =>
-                        setPublishVisibility(
-                          event.target.value as "private" | "tenant",
-                        )
-                      }
-                      value={publishVisibility}
-                    >
-                      <option value="tenant">租户内符合权限的用户</option>
-                      <option value="private">仅自己</option>
-                    </select>
-                  </label>
+          <div className="session-list" aria-live="polite">
+            {conversations.length ? (
+              conversations.map((conversation) => {
+                const active =
+                  conversation.conversation_id === conversationId;
+                const opening =
+                  conversation.conversation_id === loadingConversationId;
+                return (
                   <button
-                    className="button button-primary"
-                    disabled={publishing || !publishName.trim()}
-                    onClick={() => void publishAnalysis()}
+                    aria-current={active ? "true" : undefined}
+                    className={`session-item${active ? " active" : ""}`}
+                    disabled={loading || Boolean(loadingConversationId)}
+                    key={conversation.conversation_id}
+                    onClick={() => void openConversation(conversation)}
                     type="button"
                   >
-                    <Icon name="dashboard" size={16} />
-                    {publishing ? "正在发布..." : "发布看板"}
+                    <strong>{conversation.title}</strong>
+                    <p>
+                      {opening
+                        ? "正在载入会话..."
+                        : conversation.preview || "暂无回复摘要"}
+                    </p>
+                    <span>
+                      <small>{conversation.turn_count} 轮对话</small>
+                      <time dateTime={conversation.updated_at}>
+                        {formatConversationTime(conversation.updated_at)}
+                      </time>
+                    </span>
                   </button>
-                </div>
-              ) : null}
-            </section>
-          ) : null}
-        </div>
+                );
+              })
+            ) : (
+              <div className="session-empty">
+                <Icon name="clock" size={20} />
+                <strong>还没有历史会话</strong>
+                <p>完成第一次提问后，会话会自动保存在这里。</p>
+              </div>
+            )}
+          </div>
+        </aside>
 
         <aside className="analysis-chat-card">
           <div className="chat-heading">
@@ -504,6 +569,109 @@ export function AnalysisWorkspace() {
             </button>
           </form>
         </aside>
+
+        <div className="analysis-canvas-card">
+          <div className="card-heading">
+            <div>
+              <span className="section-kicker">RESULT CANVAS</span>
+              <h2>{resultTitle}</h2>
+            </div>
+            {currentTurn?.result ? (
+              <span className="run-meta">
+                {currentTurn.result.execution_time_ms} ms · {currentTurn.result.metric_versions[0]?.citation}
+              </span>
+            ) : currentTurn ? (
+              <span className="run-meta">已完成</span>
+            ) : (
+              <span className="run-meta">等待问题</span>
+            )}
+          </div>
+
+          {displayedBlocks.length ? (
+            <ResultCanvas blocks={displayedBlocks} turn={currentTurn} />
+          ) : (
+            <div className="analysis-empty">
+              <div className="analysis-empty-visual">
+                <span className="visual-ring ring-one" />
+                <span className="visual-ring ring-two" />
+                <span className="visual-core">
+                  <Icon name="analysis" size={25} />
+                </span>
+              </div>
+              <span className="section-kicker">START WITH A QUESTION</span>
+              <h2>
+                {availability && !availability.available
+                  ? "数据 Agent 暂不可用"
+                  : "从一个业务问题开始"}
+              </h2>
+              <p>
+                {availability && !availability.available
+                  ? availability.message
+                  : "所有回答都由 LLM 生成结构化查询，再经过已发布指标、语义模型和权限策略校验。"}
+              </p>
+              {availability && !availability.available ? (
+                <div className="analysis-unavailable" role="status">
+                  <strong>需要管理员启用 LLM</strong>
+                  <span>问数、知识咨询、归因分析和报告生成将保持停用。</span>
+                </div>
+              ) : (
+                <div className="example-grid">
+                  {EXAMPLES.map((example) => (
+                    <button
+                      disabled={loading || !analysisReady}
+                      key={example.question}
+                      onClick={() => void submitQuestion(undefined, example.question)}
+                      type="button"
+                    >
+                      <span>{example.label}</span>
+                      <strong>{example.question}</strong>
+                      <Icon name="arrow" size={15} />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {canSaveAnalysis ? (
+            <section className="analysis-save-panel">
+              <div>
+                <span className="section-kicker">REUSABLE AGENT</span>
+                <h3>保存分析结果</h3>
+                <p>
+                  保存当前问题、语义映射和 SQL 快照。勾选后同时出现在数据大盘，
+                  取消勾选后仍保留在上方保存清单中。
+                </p>
+              </div>
+              <div className="analysis-save-actions">
+                <label className="publish-toggle">
+                  <input
+                    checked={publishToDashboard}
+                    disabled={Boolean(savedRobot)}
+                    onChange={(event) =>
+                      setPublishToDashboard(event.target.checked)
+                    }
+                    type="checkbox"
+                  />
+                  <span>发布到数据大盘</span>
+                </label>
+                <button
+                  className="button button-primary"
+                  disabled={savingAnalysis || Boolean(savedRobot)}
+                  onClick={() => void saveAnalysisResult()}
+                  type="button"
+                >
+                  <Icon name={savedRobot ? "check" : "data"} size={16} />
+                  {savedRobot
+                    ? "已保存分析结果"
+                    : savingAnalysis
+                      ? "正在保存..."
+                      : "保存分析结果"}
+                </button>
+              </div>
+            </section>
+          ) : null}
+        </div>
       </section>
     </div>
   );
@@ -511,4 +679,116 @@ export function AnalysisWorkspace() {
 
 function findChart(blocks: MessageBlock[]): ChartBlock | undefined {
   return blocks.find((item): item is ChartBlock => item.block_type === "chart");
+}
+
+function conversationAssistantContent(turn: ChatTurn): string {
+  const textBlock = turn.blocks.find(
+    (block): block is TextBlock => block.block_type === "text",
+  );
+  return textBlock?.content ?? "分析已完成，结果已更新到右侧。";
+}
+
+function formatConversationTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+function isSavedAnalysis(robot: Robot): boolean {
+  return Boolean(
+    robot.definition.question && (robot.definition.sql_snapshots?.length ?? 0) > 0,
+  );
+}
+
+function capabilityLabel(capability: Robot["definition"]["capability"]): string {
+  return {
+    query: "数据查询",
+    analysis: "归因分析",
+    report: "经营报告",
+    knowledge: "知识问答",
+  }[capability];
+}
+
+function turnFromRobotRun(robot: Robot, run: RobotRun): ChatTurn {
+  const result = run.result ?? {};
+  if (robot.definition.capability === "query") {
+    const savedTurn = result as unknown as Partial<ChatTurn>;
+    if (savedTurn.blocks) {
+      return {
+        ...(savedTurn as ChatTurn),
+        turn_id: "",
+        conversation_id: run.run_id,
+      };
+    }
+  }
+  if (robot.definition.capability === "analysis") {
+    const analysis = result as unknown as AnalysisResult;
+    return {
+      turn_id: "",
+      conversation_id: run.run_id,
+      user_text: robot.definition.question ?? robot.definition.name,
+      blocks: [
+        {
+          block_id: `${run.run_id}:text`,
+          schema_version: "1.0",
+          block_type: "text",
+          content: analysis.findings[0]?.statement ?? "分析已完成",
+        },
+        {
+          block_id: `${run.run_id}:analysis`,
+          schema_version: "1.0",
+          block_type: "analysis",
+          analysis,
+        },
+      ],
+      created_at: run.completed_at,
+    };
+  }
+  if (robot.definition.capability === "report") {
+    const report = result as unknown as ReportDocument;
+    const summary = report.sections[0]?.content ?? report.title;
+    return {
+      turn_id: "",
+      conversation_id: run.run_id,
+      user_text: robot.definition.question ?? robot.definition.name,
+      blocks: [
+        {
+          block_id: `${run.run_id}:text`,
+          schema_version: "1.0",
+          block_type: "text",
+          content: `已重新生成分析简报：${report.title}。`,
+        },
+        {
+          block_id: `${run.run_id}:report`,
+          schema_version: "1.0",
+          block_type: "report",
+          report_id: report.report_id,
+          title: report.title,
+          summary,
+        },
+      ],
+      created_at: run.completed_at,
+    };
+  }
+  const answer = result as unknown as { answer?: string };
+  return {
+    turn_id: "",
+    conversation_id: run.run_id,
+    user_text: robot.definition.question ?? robot.definition.name,
+    blocks: [
+      {
+        block_id: `${run.run_id}:text`,
+        schema_version: "1.0",
+        block_type: "text",
+        content: answer.answer ?? "保存的分析已运行完成",
+      },
+    ],
+    created_at: run.completed_at,
+  };
 }

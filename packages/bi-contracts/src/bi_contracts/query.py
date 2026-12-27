@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from bi_contracts.semantic import (
     FilterExpr,
+    FilterOperator,
     Identifier,
     MetricRef,
 )
@@ -29,6 +30,18 @@ class TimeGrain(str, Enum):
     MONTH = "month"
     QUARTER = "quarter"
     YEAR = "year"
+
+
+class QueryMode(str, Enum):
+    """Explicit query shape selected before SQL compilation."""
+
+    METRIC_AGGREGATE = "metric_aggregate"
+    DETAIL = "detail"
+    TREND = "trend"
+    RANKING = "ranking"
+    DISTRIBUTION = "distribution"
+    PERIOD_COMPARISON = "period_comparison"
+    ATTRIBUTION = "attribution"
 
 
 class OrderDirection(str, Enum):
@@ -56,6 +69,16 @@ class OrderTerm(BaseModel):
     direction: OrderDirection = OrderDirection.ASC
 
 
+class MetricFilterExpr(BaseModel):
+    """A threshold applied to an aggregate metric after grouping."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    metric_id: Identifier
+    operator: FilterOperator = FilterOperator.GT
+    value: float
+
+
 class TimeRange(BaseModel):
     start: datetime
     end: datetime
@@ -80,8 +103,10 @@ class QuerySpec(BaseModel):
 
     model_ids: list[ModelRef] = Field(min_length=1)
     metrics: list[MetricRef] = Field(min_length=1)
+    query_mode: QueryMode = QueryMode.METRIC_AGGREGATE
     dimensions: list[DimensionSelection] = Field(default_factory=list)
     filters: list[FilterExpr] = Field(default_factory=list)
+    metric_filters: list[MetricFilterExpr] = Field(default_factory=list)
     time_range: TimeRange | None = None
     order_by: list[OrderTerm] = Field(default_factory=list)
     limit: int = Field(default=1000, ge=1, le=10000)
@@ -99,6 +124,17 @@ class QuerySpec(BaseModel):
             raise ValueError(
                 "order fields must reference selected outputs: "
                 + ", ".join(unknown_order_fields)
+            )
+        selected_metric_ids = {metric.metric_id for metric in self.metrics}
+        unknown_metric_filters = [
+            item.metric_id
+            for item in self.metric_filters
+            if item.metric_id not in selected_metric_ids
+        ]
+        if unknown_metric_filters:
+            raise ValueError(
+                "metric filters must reference selected metrics: "
+                + ", ".join(unknown_metric_filters)
             )
         return self
 

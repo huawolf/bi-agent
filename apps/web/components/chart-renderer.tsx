@@ -148,20 +148,32 @@ function BarChart({
         </small>
       </div>
       <div className="bar-chart" role="img" aria-label={chart.title}>
-        {rows.map((row, index) => (
-          <div className="bar-column" key={`${String(row[xField ?? ""] ?? index)}`}>
-            <span className="bar-value">{formatCell(values[index])}</span>
-            <div className="bar-plot">
-              <div
-                className="bar-fill"
-                style={{ height: `${Math.max(4, (Math.abs(values[index]) / maximum) * 100)}%` }}
-              />
+        {rows.map((row, index) => {
+          const valueLabel = formatCell(values[index]);
+          const categoryLabel = formatCell(xField ? row[xField] : index + 1);
+          return (
+            <div
+              className="bar-column"
+              key={`${String(row[xField ?? ""] ?? index)}`}
+              title={`${categoryLabel}: ${valueLabel}`}
+            >
+              <span className="bar-value" title={valueLabel}>
+                {valueLabel}
+              </span>
+              <div className="bar-plot">
+                <div
+                  className="bar-fill"
+                  style={{
+                    height: `${Math.max(4, (Math.abs(values[index]) / maximum) * 100)}%`,
+                  }}
+                />
+              </div>
+              <span className="bar-label" title={categoryLabel}>
+                {categoryLabel}
+              </span>
             </div>
-            <span className="bar-label">
-              {formatCell(xField ? row[xField] : index + 1)}
-            </span>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

@@ -277,6 +277,20 @@ class RobotService:
             }
         )
 
+    def set_dashboard_visibility(self, robot_id: str, visible: bool) -> Robot:
+        robot = self.get(robot_id)
+        definition = robot.definition.model_copy(
+            update={"visible_on_dashboard": visible}
+        )
+        with Session(self.engine) as session:
+            session.execute(
+                robots.update()
+                .where(robots.c.robot_id == robot_id)
+                .values(definition=definition.model_dump(mode="json"))
+            )
+            session.commit()
+        return self.get(robot_id)
+
     def list(self, *, owner: str | None = None) -> list[Robot]:
         query = robots.select().order_by(robots.c.created_at.desc())
         if owner is not None:

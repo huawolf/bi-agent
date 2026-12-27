@@ -62,6 +62,7 @@ from bi_visual import (
 from sqlalchemy import Engine, create_engine
 
 from bi_agent_api.demo import ensure_demo_catalog, ensure_demo_database
+from bi_agent_api.embedding_runtime import ConfiguredEmbeddingProvider
 from bi_agent_api.planner_runtime import ConfiguredQuestionPlanner
 from bi_agent_api.settings import Settings
 
@@ -128,7 +129,30 @@ def build_runtime(
         saved_view_service,
         governance_service,
     )
-    knowledge_service = KnowledgeService(engine)
+    bootstrap_connection = None
+    if settings.llm_base_url and settings.llm_model:
+        bootstrap_connection = LlmConnection(
+            endpoint=settings.llm_base_url,
+            model=settings.llm_model,
+            api_key=settings.llm_api_key,
+            timeout_seconds=settings.llm_timeout_seconds,
+        )
+    embedding_provider = ConfiguredEmbeddingProvider(
+        settings_service=platform_settings_service,
+        tenant_id="platform",
+        bootstrap_connection=bootstrap_connection,
+        fallback_api_key=settings.llm_api_key,
+        base_url=settings.embedding_base_url,
+        model=settings.embedding_model,
+        revision=settings.embedding_revision,
+        dimension=settings.embedding_dimension,
+        batch_size=settings.embedding_batch_size,
+        max_concurrency=settings.embedding_max_concurrency,
+    )
+    knowledge_service = KnowledgeService(
+        engine,
+        embedding_provider=embedding_provider,
+    )
     product_service = DataProductService(engine)
     robot_service = RobotService(engine)
 
@@ -155,14 +179,6 @@ def build_runtime(
     analysis_service = AnalysisService(query_service, semantic_catalog)
     report_service = ReportService(engine, analysis_service)
     chart_builder = ChartBuilder()
-    bootstrap_connection = None
-    if settings.llm_base_url and settings.llm_model:
-        bootstrap_connection = LlmConnection(
-            endpoint=settings.llm_base_url,
-            model=settings.llm_model,
-            api_key=settings.llm_api_key,
-            timeout_seconds=settings.llm_timeout_seconds,
-        )
     configured_planner: ConfiguredQuestionPlanner | None = None
     if planner is not None:
         chat_planner: QuestionPlanner = planner
@@ -172,6 +188,9 @@ def build_runtime(
             settings_service=platform_settings_service,
             bootstrap_connection=bootstrap_connection,
             tenant_id="platform",
+            embedding_provider=embedding_provider,
+            retrieval_engine=engine,
+            governance_service=governance_service,
         )
         chat_planner = configured_planner
     chat_service = ChatService(

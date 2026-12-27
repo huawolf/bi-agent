@@ -15,6 +15,7 @@ from bi_contracts import (
     ModelRef,
     OrderDirection,
     OrderTerm,
+    Principal,
     QuerySpec,
     TimeGrain,
     TimeRange,
@@ -250,11 +251,27 @@ _TIME_PHRASES = (
 
 
 class QuestionPlanner(Protocol):
-    def plan(self, question: str) -> QuerySpec: ...
+    def plan(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+    ) -> QuerySpec: ...
 
-    def revise(self, question: str, base: QuerySpec) -> QuerySpec: ...
+    def revise(
+        self,
+        question: str,
+        base: QuerySpec,
+        *,
+        principal: Principal | None = None,
+    ) -> QuerySpec: ...
 
-    def plan_comparison(self, question: str) -> ComparisonRequest: ...
+    def plan_comparison(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+    ) -> ComparisonRequest: ...
 
 
 class DeterministicQuestionPlanner:
@@ -268,7 +285,13 @@ class DeterministicQuestionPlanner:
         self._clock = clock or self._today
         self._timezone = timezone
 
-    def plan(self, question: str) -> QuerySpec:
+    def plan(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+    ) -> QuerySpec:
+        del principal
         normalized = question.strip().lower()
         metric_id = self._find_metric(normalized)
         model_id = self._model_for_metric(metric_id)
@@ -285,8 +308,15 @@ class DeterministicQuestionPlanner:
             limit=100,
         )
 
-    def revise(self, question: str, base: QuerySpec) -> QuerySpec:
+    def revise(
+        self,
+        question: str,
+        base: QuerySpec,
+        *,
+        principal: Principal | None = None,
+    ) -> QuerySpec:
         """Apply a follow-up fragment to the active structured query."""
+        del principal
         normalized = question.strip().lower()
         metric_id = self._try_find_metric(normalized)
         metric_refs = (
@@ -315,8 +345,14 @@ class DeterministicQuestionPlanner:
             }
         )
 
-    def plan_comparison(self, question: str) -> ComparisonRequest:
+    def plan_comparison(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+    ) -> ComparisonRequest:
         """Resolve a comparison or report question into current and baseline windows."""
+        del principal
         normalized = question.strip().lower()
         metric_id = self._find_metric(normalized)
         dimensions = self._find_dimensions(normalized)

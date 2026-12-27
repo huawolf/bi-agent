@@ -50,6 +50,11 @@ class QueryService:
         self._source_snapshot = source_snapshot or Path(executor.database_path).name
         self._policy_controller = policy_controller
 
+    def get_run(self, query_run_id: str) -> QueryRun:
+        """Return the persisted audit record for one controlled query."""
+
+        return self._store.get(query_run_id)
+
     def execute(
         self,
         spec: QuerySpec,

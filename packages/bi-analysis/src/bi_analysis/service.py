@@ -6,8 +6,11 @@ from uuid import uuid4
 from bi_contracts import (
     AnalysisFinding,
     AnalysisResult,
+    BiAgentError,
     ComparisonRequest,
     ContributionItem,
+    Evidence,
+    EvidenceType,
     FindingKind,
     MetricAggregation,
     MetricRef,
@@ -21,6 +24,7 @@ from bi_contracts import (
     ReportGenerateRequest,
     ReportSection,
     ResultSet,
+    VersionedRef,
 )
 from bi_query import QueryService
 from bi_semantic import SemanticCatalog
@@ -64,6 +68,7 @@ class AnalysisService:
         *,
         principal: Principal | None = None,
     ) -> AnalysisResult:
+        analysis_run_id = str(uuid4())
         metric = self._semantic_catalog.get_metric(
             request.metric_id,
             request.metric_version,
@@ -84,7 +89,21 @@ class AnalysisService:
         )
         current_value = round(sum(current_map.values()), 10)
         baseline_value = round(sum(baseline_map.values()), 10)
-        evidence_refs = [current.query_run_id, baseline.query_run_id]
+        evidence = [
+            _query_evidence(
+                current,
+                metric.metric_id,
+                metric.version,
+                summary=f"当前期查询证据：{current.query_run_id}",
+            ),
+            _query_evidence(
+                baseline,
+                metric.metric_id,
+                metric.version,
+                summary=f"基线期查询证据：{baseline.query_run_id}",
+            ),
+        ]
+        query_evidence_refs = [item.evidence_id for item in evidence]
         if not additive:
             current_total = self._run_total(
                 request, request.current_time_range, principal
@@ -94,7 +113,23 @@ class AnalysisService:
             )
             current_value = current_total[0]
             baseline_value = baseline_total[0]
-            evidence_refs.extend([current_total[1], baseline_total[1]])
+            evidence.extend(
+                [
+                    _query_evidence(
+                        current_total[1],
+                        metric.metric_id,
+                        metric.version,
+                        summary=f"当前期整体查询证据：{current_total[1]}",
+                    ),
+                    _query_evidence(
+                        baseline_total[1],
+                        metric.metric_id,
+                        metric.version,
+                        summary=f"基线期整体查询证据：{baseline_total[1]}",
+                    ),
+                ]
+            )
+            query_evidence_refs = [item.evidence_id for item in evidence]
 
         delta = round(current_value - baseline_value, 10)
         growth_rate = _ratio(delta, baseline_value)
@@ -144,7 +179,7 @@ class AnalysisService:
                     f"{metric_name}当前值为 {current_value:.2f}，基线为 "
                     f"{baseline_value:.2f}，变化 {delta:.2f}，增长率为 {growth_text}。"
                 ),
-                evidence_refs=evidence_refs,
+                evidence_refs=query_evidence_refs,
                 data={
                     "current": current_value,
                     "baseline": baseline_value,
@@ -159,6 +194,23 @@ class AnalysisService:
                 if top.contribution_share is not None
                 else ""
             )
+            calculation_evidence = Evidence(
+                evidence_id=str(uuid4()),
+                evidence_type=EvidenceType.CALCULATION,
+                calculation_id=f"contribution:{analysis_run_id}",
+                metric_versions=[
+                    VersionedRef(
+                        resource_type="metric",
+                        resource_id=metric.metric_id,
+                        version=metric.version,
+                    )
+                ],
+                summary=(
+                    f"维度 {dimension_name} 的确定性贡献计算，主导成员为 "
+                    f"{top.dimension_value}"
+                ),
+            )
+            evidence.append(calculation_evidence)
             findings.append(
                 AnalysisFinding(
                     finding_type=FindingKind.CALCULATION,
@@ -167,7 +219,10 @@ class AnalysisService:
                         f"{dimension_name}={top.dimension_value} 的变化为 "
                         f"{top.delta:.2f}{share_text}。"
                     ),
-                    evidence_refs=[top.current_query_run_id, top.baseline_query_run_id],
+                    evidence_refs=[
+                        calculation_evidence.evidence_id,
+                        *query_evidence_refs,
+                    ],
                     data=top.model_dump(mode="json"),
                 )
             )
@@ -179,7 +234,10 @@ class AnalysisService:
                         f"当前差异主要来自 {dimension_name}={top.dimension_value}。"
                         "该结论描述确定性贡献，不构成因果判断。"
                     ),
-                    evidence_refs=[top.current_query_run_id, top.baseline_query_run_id],
+                    evidence_refs=[
+                        calculation_evidence.evidence_id,
+                        *query_evidence_refs,
+                    ],
                 )
             )
         limitations = [
@@ -191,7 +249,7 @@ class AnalysisService:
         if not additive:
             limitations.append("该指标不满足可加性，贡献占比不参与计算。")
         return AnalysisResult(
-            analysis_run_id=str(uuid4()),
+            analysis_run_id=analysis_run_id,
             title=f"{metric_name} · {dimension_name}对比分析",
             metric_id=request.metric_id,
             dimension=dimension_name,
@@ -200,6 +258,7 @@ class AnalysisService:
             delta=delta,
             growth_rate=growth_rate,
             contributions=contributions,
+            evidence=evidence,
             findings=findings,
             limitations=limitations,
             created_at=utc_now(),
@@ -289,6 +348,11 @@ class ReportService:
             )
             for item in analysis.contributions
         ]
+        query_evidence_refs = [
+            item.evidence_id
+            for item in analysis.evidence
+            if item.evidence_type is EvidenceType.QUERY_RESULT
+        ]
         sections = [
             ReportSection(
                 heading="核心结论",
@@ -298,14 +362,7 @@ class ReportService:
             ReportSection(
                 heading="维度贡献",
                 content="\n".join(contribution_lines) or "没有可展示的维度贡献。",
-                evidence_refs=[
-                    ref
-                    for item in analysis.contributions
-                    for ref in (
-                        item.current_query_run_id,
-                        item.baseline_query_run_id,
-                    )
-                ],
+                evidence_refs=query_evidence_refs,
             ),
             ReportSection(
                 heading="方法与局限",
@@ -322,6 +379,7 @@ class ReportService:
             sections=sections,
             created_at=utc_now(),
         )
+        _validate_report_evidence(document)
         with Session(self.engine) as session:
             session.execute(
                 analysis_reports.insert().values(
@@ -388,6 +446,42 @@ def _dimension_values(
     return values
 
 
+def _query_evidence(
+    result: ResultSet | str,
+    metric_id: str,
+    metric_version: int,
+    *,
+    summary: str,
+) -> Evidence:
+    query_run_id = result if isinstance(result, str) else result.query_run_id
+    return Evidence(
+        evidence_id=str(uuid4()),
+        evidence_type=EvidenceType.QUERY_RESULT,
+        query_run_id=query_run_id,
+        metric_versions=[
+            VersionedRef(
+                resource_type="metric",
+                resource_id=metric_id,
+                version=metric_version,
+            )
+        ],
+        summary=summary,
+    )
+
+
+def _validate_report_evidence(document: ReportDocument) -> None:
+    known = {item.evidence_id for item in document.analysis.evidence}
+    for finding in document.analysis.findings:
+        unknown = set(finding.evidence_refs) - known
+        if unknown:
+            raise BiAgentError(
+                "unknown_evidence_reference",
+                "Analysis finding references unknown evidence: "
+                + ", ".join(sorted(unknown)),
+                status_code=422,
+            )
+
+
 def _ratio(numerator: float, denominator: float) -> float | None:
     if denominator == 0:
         return None
@@ -417,11 +511,13 @@ def _is_additive(
             MetricAggregation.COUNT,
             MetricAggregation.COUNT_DISTINCT,
         }
-    return all(
-        _is_additive(
-            catalog.get_metric(base.metric_id, base.version),
-            catalog,
-            seen=set(seen),
+    if definition.metric_type is MetricType.DERIVED:
+        return all(
+            _is_additive(
+                catalog.get_metric(base.metric_id, base.version),
+                catalog,
+                seen=set(seen),
+            )
+            for base in definition.base_metrics
         )
-        for base in definition.base_metrics
-    )
+    return False

@@ -1,18 +1,42 @@
-"""SQL-backed hybrid lexical and vector knowledge retrieval."""
+"""SQL-backed knowledge storage using the shared retrieval pipeline."""
 
+import asyncio
 import hashlib
+import logging
 import math
 import re
+from collections.abc import Awaitable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from typing import TypeVar
 from uuid import uuid4
 
 from bi_contracts import (
+    BiAgentError,
     KnowledgeAnswer,
     KnowledgeCitation,
     KnowledgeDocument,
     KnowledgeDocumentCreateRequest,
     KnowledgeQuestion,
     NotFoundError,
+    RetrievalDocument,
+    RetrievalFilters,
+    RetrievalRequest,
+    RetrieverEntityType,
+)
+from bi_retrieval import (
+    AliasExactRetriever,
+    BM25Retriever,
+    EmbeddingProvider,
+    HashingEmbeddingProvider,
+    InMemoryRetrievalIndex,
+    InMemoryVectorIndex,
+    JiebaTextAnalyzer,
+    RetrievalPipeline,
+    RetrievalRuntime,
+    Retriever,
+    VectorRecord,
+    VectorRetriever,
 )
 from sqlalchemy import (
     JSON,
@@ -54,6 +78,8 @@ knowledge_chunks = Table(
 )
 
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]")
+_T = TypeVar("_T")
+logger = logging.getLogger(__name__)
 
 
 def utc_now() -> datetime:
@@ -63,9 +89,16 @@ def utc_now() -> datetime:
 class KnowledgeService:
     """Ingest business documents and return extractive answers with citations."""
 
-    def __init__(self, engine: Engine, embedding_dimension: int = 64) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        embedding_dimension: int = 64,
+        *,
+        embedding_provider: EmbeddingProvider | None = None,
+    ) -> None:
         self.engine = engine
         self.embedding_dimension = embedding_dimension
+        self._embedding_provider = embedding_provider
         metadata.create_all(engine)
 
     def create_document(
@@ -214,65 +247,9 @@ class KnowledgeService:
         )
 
     def ask(self, question: KnowledgeQuestion) -> KnowledgeAnswer:
-        query_tokens = set(_tokens(question.question))
-        query_embedding = self._embed(question.question)
-        with Session(self.engine) as session:
-            rows = (
-                session.execute(
-                    select(
-                        knowledge_chunks.c.chunk_id,
-                        knowledge_chunks.c.text,
-                        knowledge_chunks.c.embedding,
-                        knowledge_documents.c.document_id,
-                        knowledge_documents.c.title,
-                        knowledge_documents.c.domain,
-                        knowledge_documents.c.source_ref,
-                    ).select_from(
-                        knowledge_chunks.join(
-                            knowledge_documents,
-                            knowledge_chunks.c.document_id
-                            == knowledge_documents.c.document_id,
-                        )
-                    )
-                )
-                .mappings()
-                .all()
-            )
-
-        ranked: list[tuple[float, KnowledgeCitation]] = []
-        for row in rows:
-            if question.domain and row["domain"] != question.domain:
-                continue
-            chunk_tokens = set(_tokens(str(row["text"])))
-            lexical = _jaccard(query_tokens, chunk_tokens)
-            semantic = _cosine(query_embedding, list(row["embedding"]))
-            title_bonus = (
-                0.15
-                if any(token in str(row["title"]).lower() for token in query_tokens)
-                else 0.0
-            )
-            score = min(1.0, 0.65 * lexical + 0.35 * semantic + title_bonus)
-            if score <= 0:
-                continue
-            ranked.append(
-                (
-                    score,
-                    KnowledgeCitation(
-                        document_id=str(row["document_id"]),
-                        chunk_id=str(row["chunk_id"]),
-                        title=str(row["title"]),
-                        snippet=str(row["text"]),
-                        source_ref=(
-                            str(row["source_ref"])
-                            if row["source_ref"] is not None
-                            else None
-                        ),
-                        score=round(score, 4),
-                    ),
-                )
-            )
-        ranked.sort(key=lambda item: item[0], reverse=True)
-        citations = [citation for _, citation in ranked[: question.top_k]]
+        citations = self._retrieve_citations(question)
+        analyzer = JiebaTextAnalyzer(user_dict=self._business_words())
+        query_tokens = set(analyzer.analyze(question.question))
         if citations:
             answer = citations[0].snippet
             if len(citations) > 1:
@@ -293,6 +270,150 @@ class KnowledgeService:
             citations=citations,
             matched_terms=matched,
         )
+
+    def _retrieve_citations(
+        self, question: KnowledgeQuestion
+    ) -> list[KnowledgeCitation]:
+        with Session(self.engine) as session:
+            rows = (
+                session.execute(
+                    select(
+                        knowledge_chunks.c.chunk_id,
+                        knowledge_chunks.c.text,
+                        knowledge_documents.c.document_id,
+                        knowledge_documents.c.title,
+                        knowledge_documents.c.domain,
+                        knowledge_documents.c.source_ref,
+                        knowledge_documents.c.version,
+                        knowledge_documents.c.tags,
+                    ).select_from(
+                        knowledge_chunks.join(
+                            knowledge_documents,
+                            knowledge_chunks.c.document_id
+                            == knowledge_documents.c.document_id,
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        if not rows:
+            return []
+        analyzer = JiebaTextAnalyzer(user_dict=self._business_words(rows))
+        documents = [
+            RetrievalDocument(
+                entity_type=RetrieverEntityType.KNOWLEDGE_CHUNK,
+                entity_id=str(row["chunk_id"]),
+                display_name=str(row["title"]),
+                canonical_name=str(row["title"]),
+                description=str(row["text"]),
+                domain=str(row["domain"]),
+                tags=[str(item) for item in (row["tags"] or [])],
+                metadata={
+                    "document_id": str(row["document_id"]),
+                    "chunk_id": str(row["chunk_id"]),
+                    "source_ref": row["source_ref"],
+                    "version": str(row["version"]),
+                    "snippet": str(row["text"]),
+                },
+                index_version="knowledge:versioned",
+            )
+            for row in rows
+        ]
+        retrieval_index = InMemoryRetrievalIndex(analyzer)
+        retrieval_index.replace_documents(
+            documents,
+            build_id="knowledge:versioned",
+        )
+        provider: EmbeddingProvider = self._embedding_provider or (
+            HashingEmbeddingProvider(
+                analyzer,
+                dimension=self.embedding_dimension,
+            )
+        )
+        retrievers: list[Retriever] = [
+            AliasExactRetriever(retrieval_index, analyzer),
+            BM25Retriever(retrieval_index, analyzer),
+        ]
+        try:
+            vectors = _run_async(
+                provider.embed_documents(
+                    [
+                        f"{document.display_name} {document.description}"
+                        for document in documents
+                    ],
+                    timeout_seconds=2.0,
+                )
+            )
+        except (BiAgentError, ValueError, KeyError, TypeError):
+            logger.warning(
+                "Knowledge vector retrieval degraded to lexical channels",
+                exc_info=True,
+            )
+            vectors = None
+        if vectors is not None:
+            vector_index = InMemoryVectorIndex(
+                provider.spec,
+                build_id="knowledge:versioned",
+            )
+            vector_index.upsert(
+                [
+                    VectorRecord(document=document, vector=tuple(vector))
+                    for document, vector in zip(documents, vectors, strict=True)
+                ]
+            )
+            retrievers.append(VectorRetriever(vector_index, provider))
+        pipeline = RetrievalPipeline(
+            retrievers,
+            runtime=RetrievalRuntime(timeout_seconds=2.0),
+        )
+        request = RetrievalRequest(
+            question=question.question,
+            entity_types=[RetrieverEntityType.KNOWLEDGE_CHUNK],
+            filters=RetrievalFilters(
+                domains=[question.domain] if question.domain else []
+            ),
+            top_k_by_type={RetrieverEntityType.KNOWLEDGE_CHUNK.value: question.top_k},
+            profile="knowledge",
+        )
+        result = pipeline.retrieve(request)
+        citations: list[KnowledgeCitation] = []
+        for candidate in result.candidates[: question.top_k]:
+            metadata = candidate.metadata
+            fusion_score = float(metadata.get("fusion_score", candidate.raw_score))
+            # Keep the public score bounded while retaining deterministic rank order.
+            score = max(0.0, min(1.0, fusion_score * 10))
+            citations.append(
+                KnowledgeCitation(
+                    document_id=str(metadata["document_id"]),
+                    chunk_id=str(metadata["chunk_id"]),
+                    title=candidate.display_name,
+                    snippet=str(metadata["snippet"]),
+                    source_ref=(
+                        str(metadata["source_ref"])
+                        if metadata.get("source_ref") is not None
+                        else None
+                    ),
+                    score=round(score, 4),
+                )
+            )
+        return citations
+
+    def _business_words(
+        self,
+        rows: Sequence[object] | None = None,
+    ) -> list[str]:
+        source_rows: Sequence[object] = (
+            rows if rows is not None else self.list_documents()
+        )
+        words: list[str] = []
+        for row in source_rows:
+            if isinstance(row, Mapping):
+                values = (row.get("title"), *(row.get("tags") or []))
+            else:
+                values = (getattr(row, "title", None), *getattr(row, "tags", []))
+            words.extend(value for value in values if isinstance(value, str))
+        return list(dict.fromkeys(words))
 
     def _embed(self, text: str) -> list[float]:
         vector = [0.0] * self.embedding_dimension
@@ -329,6 +450,18 @@ def _chunk_text(text: str, size: int = 320, overlap: int = 60) -> list[str]:
             break
         start = max(start + 1, end - overlap)
     return chunks
+
+
+def _run_async(awaitable: Awaitable[_T]) -> _T:
+    async def run() -> _T:
+        return await awaitable
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(run())
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(asyncio.run, run()).result()
 
 
 def _jaccard(left: set[str], right: set[str]) -> float:

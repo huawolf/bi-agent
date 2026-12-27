@@ -11,6 +11,7 @@ import {
 } from "@/lib/api";
 import type { Principal } from "@/lib/types";
 
+import { AnalysisWorkspace } from "./analysis-workspace";
 import { Icon, type IconName } from "./icons";
 
 const AUTH_TOKEN_KEY = "bi-agent-access-token";
@@ -62,6 +63,8 @@ export function PortalShell({ children }: { children: ReactNode }) {
   const [loginLoading, setLoginLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [accountOpen, setAccountOpen] = useState(false);
+  const analysisActive = pathname === "/analysis";
+  const [analysisMounted, setAnalysisMounted] = useState(analysisActive);
 
   useEffect(() => {
     async function restoreSession() {
@@ -87,6 +90,10 @@ export function PortalShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     setAccountOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    if (analysisActive) setAnalysisMounted(true);
+  }, [analysisActive]);
 
   async function submitLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -272,7 +279,14 @@ export function PortalShell({ children }: { children: ReactNode }) {
           </div>
         </div>
       </header>
-      <main className="page-container">{children}</main>
+      <main className="page-container">
+        {analysisMounted || analysisActive ? (
+          <div hidden={!analysisActive}>
+            <AnalysisWorkspace />
+          </div>
+        ) : null}
+        {children}
+      </main>
     </div>
   );
 }

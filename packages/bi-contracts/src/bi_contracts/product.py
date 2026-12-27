@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from bi_contracts.analysis import ComparisonRequest
+from bi_contracts.analysis import ComparisonRequest, CompiledSqlSnapshot
 from bi_contracts.governance import AccessRequirement
 from bi_contracts.query import QuerySpec
 from bi_contracts.semantic import Identifier
@@ -193,10 +193,14 @@ class RobotCapability(str, Enum):
 class RobotDefinition(BaseModel):
     name: str = Field(min_length=1, max_length=256)
     description: str = ""
+    question: str = ""
+    source_turn_id: str | None = None
     capability: RobotCapability
     instruction: str = ""
     query_spec: QuerySpec | None = None
     comparison_request: ComparisonRequest | None = None
+    sql_snapshots: list[CompiledSqlSnapshot] = Field(default_factory=list)
+    visible_on_dashboard: bool = True
     interval_minutes: int | None = Field(default=None, ge=1)
     enabled: bool = True
 

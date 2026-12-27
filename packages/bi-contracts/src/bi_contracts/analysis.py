@@ -5,7 +5,8 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from bi_contracts.query import DimensionSelection, TimeRange
+from bi_contracts.agent import Evidence
+from bi_contracts.query import DimensionSelection, MetricVersionCitation, TimeRange
 from bi_contracts.semantic import FilterExpr, Identifier
 
 
@@ -20,6 +21,20 @@ class ComparisonRequest(BaseModel):
     baseline_time_range: TimeRange
     filters: list[FilterExpr] = Field(default_factory=list)
     top_n: int = Field(default=5, ge=1, le=100)
+
+
+class CompiledSqlSnapshot(BaseModel):
+    """Auditable SQL produced by one saved Agent execution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query_run_id: str
+    purpose: str = "analysis"
+    dialect: str
+    sql: str
+    parameters: dict[str, object] = Field(default_factory=dict)
+    metric_versions: list[MetricVersionCitation] = Field(default_factory=list)
+    compiled_at: datetime
 
 
 class ContributionItem(BaseModel):
@@ -58,6 +73,7 @@ class AnalysisResult(BaseModel):
     delta: float
     growth_rate: float | None = None
     contributions: list[ContributionItem] = Field(default_factory=list)
+    evidence: list[Evidence] = Field(default_factory=list)
     findings: list[AnalysisFinding] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     created_at: datetime

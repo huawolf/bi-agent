@@ -13,6 +13,7 @@ from bi_contracts import (
     FilterOperator,
     MetricAggregation,
     MetricDefinition,
+    MetricFilterExpr,
     MetricType,
     MetricVersion,
     MetricVersionCitation,
@@ -42,7 +43,10 @@ class SemanticCompiler:
             )
         model_ref = spec.model_ids[0]
         model = self._catalog.get_model(model_ref.model_id, model_ref.version)
-        dimensions = {item.name: item for item in model.definition.dimensions}
+        dimensions: dict[str, DimensionDefinition] = {}
+        for item in model.definition.dimensions:
+            dimensions[item.name] = item
+            dimensions[item.resource_id] = item
 
         selected_dimensions: list[tuple[DimensionSelection, exp.Expression]] = []
         for selection in spec.dimensions:
@@ -62,6 +66,10 @@ class SemanticCompiler:
                     )
                 expression = self._date_trunc(expression, selection.grain)
             selected_dimensions.append((selection, expression))
+        selected_dimension_expressions = {
+            dimensions[selection.name].name: expression
+            for selection, expression in selected_dimensions
+        }
 
         metric_versions: list[MetricVersion] = []
         metric_expressions: list[exp.Expression] = []
@@ -74,34 +82,48 @@ class SemanticCompiler:
                     f"{model.definition.model_id}",
                 )
             metric_versions.append(metric)
+            selected_dimension_names = {
+                dimensions[selection.name].name for selection in spec.dimensions
+            }
+            self._validate_composite_shapes(
+                metric,
+                selected_dimension_names,
+                model,
+            )
             metric_expressions.append(
                 self._compile_metric(
                     metric,
                     dimensions=dimensions,
                     stack=set(),
+                    default_time_dimension=model.definition.default_time_dimension,
+                    selected_dimension_expressions=selected_dimension_expressions,
                 )
             )
 
         for metric in metric_versions:
             for selection in spec.dimensions:
+                selected_dimension = dimensions[selection.name]
+                dimension_name = selected_dimension.name
                 if (
                     metric.definition.supported_dimensions
-                    and selection.name not in metric.definition.supported_dimensions
-                ) or selection.name in metric.definition.excluded_dimensions:
+                    and dimension_name not in metric.definition.supported_dimensions
+                ) or dimension_name in metric.definition.excluded_dimensions:
                     raise BiAgentError(
                         "metric_dimension_incompatible",
                         f"Metric {metric.metric_id} cannot be grouped by "
-                        f"dimension {selection.name}",
+                        f"dimension {dimension_name}",
                     )
             for filter_item in spec.filters:
+                filter_dimension = dimensions[filter_item.field]
+                filter_name = filter_dimension.name
                 if (
                     metric.definition.supported_dimensions
-                    and filter_item.field not in metric.definition.supported_dimensions
-                ) or filter_item.field in metric.definition.excluded_dimensions:
+                    and filter_name not in metric.definition.supported_dimensions
+                ) or filter_name in metric.definition.excluded_dimensions:
                     raise BiAgentError(
                         "metric_dimension_incompatible",
                         f"Metric {metric.metric_id} cannot be filtered by "
-                        f"dimension {filter_item.field}",
+                        f"dimension {filter_name}",
                     )
 
         select_expressions: list[exp.Expression] = []
@@ -142,6 +164,20 @@ class SemanticCompiler:
             query = query.where(exp.and_(*predicates, copy=False))
         if group_expressions:
             query = query.group_by(*group_expressions)
+        if spec.metric_filters:
+            metric_by_id = {
+                metric.metric_id: expression
+                for metric, expression in zip(
+                    metric_versions,
+                    metric_expressions,
+                    strict=True,
+                )
+            }
+            having_predicates = [
+                self._compile_metric_filter(item, metric_by_id)
+                for item in spec.metric_filters
+            ]
+            query = query.having(exp.and_(*having_predicates, copy=False))
         if spec.order_by:
             for order in spec.order_by:
                 if order.field not in output_names:
@@ -179,6 +215,8 @@ class SemanticCompiler:
         *,
         dimensions: dict[str, DimensionDefinition],
         stack: set[str],
+        default_time_dimension: str,
+        selected_dimension_expressions: dict[str, exp.Expression],
     ) -> exp.Expression:
         marker = f"{metric.metric_id}@{metric.version}"
         if marker in stack:
@@ -192,6 +230,29 @@ class SemanticCompiler:
                 metric,
                 dimensions=dimensions,
                 stack=stack | {marker},
+                default_time_dimension=default_time_dimension,
+                selected_dimension_expressions=selected_dimension_expressions,
+            )
+        if definition.metric_type is MetricType.RATIO:
+            return self._compile_ratio_metric(
+                metric,
+                dimensions=dimensions,
+                stack=stack | {marker},
+                default_time_dimension=default_time_dimension,
+                selected_dimension_expressions=selected_dimension_expressions,
+            )
+        if definition.metric_type is MetricType.CUMULATIVE:
+            return self._compile_cumulative_metric(
+                metric,
+                dimensions=dimensions,
+                stack=stack | {marker},
+                default_time_dimension=default_time_dimension,
+                selected_dimension_expressions=selected_dimension_expressions,
+            )
+        if definition.metric_type is MetricType.CONVERSION:
+            raise UnsupportedCapabilityError(
+                "Conversion metrics require an event model with entity and event "
+                "ordering support"
             )
         return self._compile_atomic_metric(definition, dimensions)
 
@@ -201,10 +262,18 @@ class SemanticCompiler:
         *,
         dimensions: dict[str, DimensionDefinition],
         stack: set[str],
+        default_time_dimension: str,
+        selected_dimension_expressions: dict[str, exp.Expression],
     ) -> exp.Expression:
         try:
+            formula = metric.definition.expression
+            if formula is None:
+                raise BiAgentError(
+                    "invalid_metric_formula",
+                    f"Derived metric {metric.metric_id} has no formula",
+                )
             expression = parse_one(
-                metric.definition.expression,
+                formula,
                 read=self._dialect,
             )
         except ParseError as exc:
@@ -235,6 +304,8 @@ class SemanticCompiler:
                 base,
                 dimensions=dimensions,
                 stack=stack,
+                default_time_dimension=default_time_dimension,
+                selected_dimension_expressions=selected_dimension_expressions,
             )
 
         unknown_references = {
@@ -272,6 +343,174 @@ class SemanticCompiler:
             )
         return compiled
 
+    def _compile_ratio_metric(
+        self,
+        metric: MetricVersion,
+        *,
+        dimensions: dict[str, DimensionDefinition],
+        stack: set[str],
+        default_time_dimension: str,
+        selected_dimension_expressions: dict[str, exp.Expression],
+    ) -> exp.Expression:
+        definition = metric.definition
+        if definition.numerator is None or definition.denominator is None:
+            raise BiAgentError(
+                "invalid_ratio_metric",
+                f"Ratio metric {metric.metric_id} is incomplete",
+            )
+        numerator = self._compile_metric_reference(
+            definition.numerator.metric_id,
+            definition.numerator.version,
+            expected_model=metric.definition.model_id,
+            dimensions=dimensions,
+            stack=stack,
+            default_time_dimension=default_time_dimension,
+            selected_dimension_expressions=selected_dimension_expressions,
+        )
+        denominator = self._compile_metric_reference(
+            definition.denominator.metric_id,
+            definition.denominator.version,
+            expected_model=metric.definition.model_id,
+            dimensions=dimensions,
+            stack=stack,
+            default_time_dimension=default_time_dimension,
+            selected_dimension_expressions=selected_dimension_expressions,
+        )
+        if definition.zero_denominator == "null":
+            denominator = exp.Nullif(
+                this=denominator,
+                expression=exp.Literal.number(0),
+            )
+        return exp.Div(
+            this=exp.Paren(this=numerator),
+            expression=exp.Paren(this=denominator),
+        )
+
+    def _compile_cumulative_metric(
+        self,
+        metric: MetricVersion,
+        *,
+        dimensions: dict[str, DimensionDefinition],
+        stack: set[str],
+        default_time_dimension: str,
+        selected_dimension_expressions: dict[str, exp.Expression],
+    ) -> exp.Expression:
+        definition = metric.definition
+        if definition.base_metric is None:
+            raise BiAgentError(
+                "invalid_cumulative_metric",
+                f"Cumulative metric {metric.metric_id} is incomplete",
+            )
+        base = self._compile_metric_reference(
+            definition.base_metric.metric_id,
+            definition.base_metric.version,
+            expected_model=metric.definition.model_id,
+            dimensions=dimensions,
+            stack=stack,
+            default_time_dimension=default_time_dimension,
+            selected_dimension_expressions=selected_dimension_expressions,
+        )
+        time_dimension_name = (
+            definition.cumulative_time_dimension
+            or definition.time_dimension
+            or default_time_dimension
+        )
+        time_dimension = dimensions.get(time_dimension_name)
+        if time_dimension is None:
+            raise BiAgentError(
+                "cumulative_time_dimension_not_found",
+                f"Unknown cumulative time dimension {time_dimension_name}",
+            )
+        order = exp.Order(
+            expressions=[
+                exp.Ordered(
+                    this=selected_dimension_expressions.get(
+                        time_dimension.name,
+                        self._parse_trusted_expression(time_dimension.expression),
+                    ).copy(),
+                    desc=False,
+                )
+            ]
+        )
+        partitions = []
+        for dimension_name in definition.cumulative_partition_dimensions:
+            dimension = dimensions.get(dimension_name)
+            if dimension is None:
+                raise BiAgentError(
+                    "cumulative_partition_dimension_not_found",
+                    f"Unknown cumulative partition dimension {dimension_name}",
+                )
+            partitions.append(
+                selected_dimension_expressions.get(
+                    dimension.name,
+                    self._parse_trusted_expression(dimension.expression),
+                ).copy()
+            )
+        start = (
+            "UNBOUNDED PRECEDING"
+            if definition.cumulative_window is None
+            else f"{definition.cumulative_window - 1} PRECEDING"
+        )
+        return exp.Window(
+            this=base,
+            partition_by=partitions,
+            order=order,
+            spec=exp.WindowSpec(
+                kind="ROWS",
+                start=start,
+                end="CURRENT ROW",
+            ),
+        )
+
+    def _compile_metric_reference(
+        self,
+        metric_id: str,
+        version: int | None,
+        *,
+        expected_model: str,
+        dimensions: dict[str, DimensionDefinition],
+        stack: set[str],
+        default_time_dimension: str,
+        selected_dimension_expressions: dict[str, exp.Expression],
+    ) -> exp.Expression:
+        dependency = self._catalog.get_metric(metric_id, version)
+        if dependency.definition.model_id != expected_model:
+            raise BiAgentError(
+                "metric_model_mismatch",
+                f"Metric {metric_id} does not belong to semantic model "
+                f"{expected_model}",
+            )
+        return self._compile_metric(
+            dependency,
+            dimensions=dimensions,
+            stack=stack,
+            default_time_dimension=default_time_dimension,
+            selected_dimension_expressions=selected_dimension_expressions,
+        )
+
+    @staticmethod
+    def _validate_composite_shapes(
+        metric: MetricVersion,
+        selected_dimensions: set[str],
+        model: SemanticModelVersion,
+    ) -> None:
+        definition = metric.definition
+        if definition.metric_type is not MetricType.CUMULATIVE:
+            return
+        time_dimension = (
+            definition.cumulative_time_dimension
+            or definition.time_dimension
+            or model.definition.default_time_dimension
+        )
+        required = {time_dimension, *definition.cumulative_partition_dimensions}
+        missing = required - selected_dimensions
+        if missing:
+            raise BiAgentError(
+                "cumulative_dimension_required",
+                "Cumulative metric query must select dimensions: "
+                + ", ".join(sorted(missing)),
+            )
+
     def _compile_atomic_metric(
         self,
         definition: MetricDefinition,
@@ -281,6 +520,11 @@ class SemanticCompiler:
             raise BiAgentError(
                 "metric_aggregation_required",
                 "Atomic metric is missing an aggregation",
+            )
+        if definition.expression is None:
+            raise BiAgentError(
+                "metric_expression_required",
+                "Atomic metric is missing an expression",
             )
         raw = definition.expression.strip()
         if raw == "*" and definition.aggregation is MetricAggregation.COUNT:
@@ -400,6 +644,7 @@ class SemanticCompiler:
             if operator is FilterOperator.NOT_IN:
                 expression = exp.Not(this=expression)
             return expression
+
         if operator is FilterOperator.CONTAINS:
             return exp.Like(
                 this=field,
@@ -444,6 +689,34 @@ class SemanticCompiler:
                 f"Filter operator {operator.value} is not supported"
             )
         return comparison(this=field, expression=self._literal(value))
+
+    @staticmethod
+    def _compile_metric_filter(
+        item: MetricFilterExpr,
+        metrics: dict[str, exp.Expression],
+    ) -> exp.Expression:
+        expression = metrics.get(item.metric_id)
+        if expression is None:
+            raise BiAgentError(
+                "metric_filter_unknown_metric",
+                f"Metric filter references unselected metric {item.metric_id}",
+            )
+        value = exp.Literal.number(item.value)
+        constructors = {
+            FilterOperator.EQ: exp.EQ,
+            FilterOperator.NE: exp.NEQ,
+            FilterOperator.GT: exp.GT,
+            FilterOperator.GTE: exp.GTE,
+            FilterOperator.LT: exp.LT,
+            FilterOperator.LTE: exp.LTE,
+        }
+        constructor = constructors.get(item.operator)
+        if constructor is None:
+            raise BiAgentError(
+                "metric_filter_operator_unsupported",
+                f"Operator {item.operator.value} is not valid for metric thresholds",
+            )
+        return constructor(this=expression.copy(), expression=value)
 
     def _parse_trusted_expression(self, expression: str) -> exp.Expression:
         try:

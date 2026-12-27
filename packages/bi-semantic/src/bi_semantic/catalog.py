@@ -108,6 +108,15 @@ class SemanticCatalog:
                 "metric_time_dimension_not_found",
                 f"Unknown time dimension {definition.time_dimension}",
             )
+        for name in [
+            *(item for item in (definition.cumulative_time_dimension,) if item),
+            *definition.cumulative_partition_dimensions,
+        ]:
+            if name not in dimensions:
+                raise BiAgentError(
+                    "metric_dimension_not_found",
+                    f"Unknown metric dimension {name}",
+                )
         for item in definition.filters:
             if item.field not in dimensions:
                 raise BiAgentError(
@@ -128,17 +137,34 @@ class SemanticCatalog:
         self,
         definition: MetricDefinition,
     ) -> MetricDefinition:
-        pinned: list[MetricRef] = []
-        for reference in definition.base_metrics:
+        def pin(reference: MetricRef) -> MetricRef:
             base = self._store.get_metric_version(
                 reference.metric_id, reference.version
             )
             if base.definition.model_id != definition.model_id:
                 raise BiAgentError(
                     "metric_model_mismatch",
-                    "Derived metric base metrics must use the same semantic model",
+                    "Composite metric dependencies must use the same semantic model",
                 )
-            pinned.append(MetricRef(metric_id=base.metric_id, version=base.version))
-        if not pinned:
-            return definition
-        return definition.model_copy(update={"base_metrics": pinned})
+            return MetricRef(metric_id=base.metric_id, version=base.version)
+
+        return definition.model_copy(
+            update={
+                "base_metrics": [pin(item) for item in definition.base_metrics],
+                "numerator": (
+                    pin(definition.numerator)
+                    if definition.numerator is not None
+                    else None
+                ),
+                "denominator": (
+                    pin(definition.denominator)
+                    if definition.denominator is not None
+                    else None
+                ),
+                "base_metric": (
+                    pin(definition.base_metric)
+                    if definition.base_metric is not None
+                    else None
+                ),
+            }
+        )

@@ -12,6 +12,7 @@ dependencies = [
     "bi-contracts",
     "bi-knowledge",
     "bi-query",
+    "bi-retrieval",
     "bi-semantic",
     "bi-visual",
     "sqlalchemy>=2.0.0,<3",

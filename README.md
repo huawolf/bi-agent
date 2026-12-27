@@ -1,44 +1,56 @@
 # bi-agent
 
-`bi-agent` is an open-source, AI-native business intelligence platform built with Python, Next.js, SQLite, and DuckDB. It provides catalogs, warehouse materialization, semantic models, metric management, data products, lineage, authentication, and governance, together with a web analytics portal and a unified chat interface for data questions, business knowledge, AI-generated tables and charts, attribution analysis, reports, and digital agents.
+`bi-agent` is an AI-native business intelligence platform implemented with Python and Next.js. It combines catalog management, semantic modeling, versioned metrics, controlled SQL compilation, governance, analysis, dashboards, data products, digital agents, and a conversational data workspace.
 
-The current release includes shared contracts, an end-to-end query workflow, knowledge retrieval, analysis reports, dashboards, data products, digital agents, warehouse modeling, lineage, and a background worker.
+All data access follows one deterministic path:
 
-## Implemented capabilities
+```text
+QuerySpec
+  -> semantic resolution
+  -> authorization and row/column policy evaluation
+  -> SQLGlot compilation and SQL guards
+  -> read-only DuckDB execution
+  -> ResultSet
+```
 
-- **Data catalog:** DuckDB source registration, `information_schema` synchronization, and versioned catalog snapshots.
-- **Warehouse models:** SQL transformation models, DuckDB table materialization, and materialization run records.
-- **Semantic models and metrics:** Versioned semantic models, metric drafts, revision conflict detection, immutable published versions, pinned dependencies for derived metrics, and SQLGlot compilation.
-- **Unified query pipeline:** `QuerySpec -> semantic resolution -> policy evaluation -> SQL guard -> read-only execution -> ResultSet`. Every execution records metric versions, SQL, policies, and timing.
-- **Governance:** Resource ACLs, row-level filters, column-level masks, and development and strict authentication modes.
-- **Intelligent analysis:** Structured chat and SSE, multi-turn `QuerySpec` revisions, and an OpenAI-compatible LLM planner. The analysis workspace requires a configured and enabled LLM.
-- **Knowledge retrieval:** Document chunking, hybrid retrieval, metric-definition answers, and traceable citations.
-- **Analysis reports:** Period comparisons, dimensional contribution analysis, finding classification, evidence run IDs, and persisted reports.
-- **Visualization:** Controlled `ChartSpec` objects, bar, line, and metric-card charts, saved views, dashboard drafts, and immutable published versions.
-- **Data products and digital agents:** Product resource aggregation and publishing, agent definitions, manual runs, scheduled run records, and worker execution.
-- **Lineage:** Nodes and edges for sources, tables, models, metrics, transformations, views, dashboards, products, robots, and reports.
+An LLM selects semantic entities from controlled retrieval candidates and produces a structured plan. Compiled SQL, metric versions, permissions, resource limits, numeric calculations, and evidence remain owned by deterministic modules.
+
+## Current capabilities
+
+- **Data catalog and warehouse:** DuckDB source registration, `information_schema` synchronization, versioned catalog snapshots, SQL transformation models, materialization runs, and run history.
+- **Semantic models and metrics:** Versioned semantic models and metrics, draft and publish flows, pinned metric dependencies, atomic, derived, ratio, and cumulative metrics, post-aggregation metric filters, and SQLGlot compilation.
+- **Unified query execution:** `QuerySpec` compilation, policy evaluation, SQL guards, read-only execution, result truncation, SQL snapshots, metric-version citations, and `QueryRun` auditing.
+- **Natural-language retrieval:** Tenant-scoped exact alias, jieba/BM25, vector, and dimension-value retrieval; weighted RRF; candidate de-duplication and type budgets; versioned SQLite FTS5 index generations; and single-channel failure degradation.
+- **External embeddings:** The default runtime embedding is OpenRouter `baai/bge-m3` with 1024-dimensional cosine vectors. It reuses the active platform LLM API key and rejects index/query vectors with mismatched model specifications.
+- **Controlled semantic planning:** The OpenAI-compatible planner retrieves a bounded candidate set, asks the model to judge only those candidates, validates the selection, resolves published IDs and versions, parses relative time ranges, and produces `QuerySpec` or `ComparisonRequest`. The deterministic planner is limited to tests and demo seeding.
+- **Multi-step agent orchestration:** `AnalysisScheduler` executes dependency-aware read-only task DAGs with concurrency, budget, timeout, and cancellation boundaries. Every Data Agent turn passes through a two-node controlled plan for semantic mapping and capability execution.
+- **Conversations:** Completed turns persist in SQLite. Users can list, reopen, and continue historical conversations. The Data Agent workspace stays mounted inside the portal shell, so drafts, results, and in-flight SSE streams survive navigation to other portal pages.
+- **Knowledge and analysis:** Shared retrieval-backed knowledge answers with citations, period comparisons, dimensional contribution analysis, persisted evidence, findings, and evidence-validated reports.
+- **Saved analyses and digital agents:** A completed Data Agent result can be saved as a `Robot` with its original question, controlled `QuerySpec` or `ComparisonRequest`, metric versions, and SQL snapshots. The “publish to data dashboard” option is enabled by default and controls `visible_on_dashboard`; saved analyses remain available in the Data Agent list and can be rerun through the semantic pipeline without another LLM planning call.
+- **Visualization:** Controlled `ChartSpec` rendering for bar, line, pie, and metric-card results; saved views; dashboard drafts; immutable published versions; custom dashboards with folder and audience visibility; and user-specific dashboard selections.
+- **Governance and identity:** Local login with PBKDF2-SHA256 password hashes and HMAC-SHA256 bearer tokens, tenant-aware principals, user groups, domain/metric/dimension grants, inherited grants, expirations, explicit deny, row policies, column masks, and query policy records.
+- **Data products, robots, lineage, and worker:** Versioned data products, manual and scheduled robot execution, run history, asset lineage, and a polling background worker.
 
 ## Local development
 
-The project requires Python 3.10+, and dependencies and workspaces are managed with `uv`. The local control plane uses SQLite, while analytical data and materialized results use DuckDB. No additional database service is required.
+Requirements are Python 3.10+, `uv`, and Node.js 20.9+.
 
 ```bash
 uv sync
+npm --prefix apps/web install
 cp .env.example .env
 make dev
 ```
 
-`make dev` runs `bi-agent-local`, which starts the API, worker, and web portal in one terminal, checks frontend dependencies, waits for service health, and cleans up all child processes when interrupted. On first run it creates `var/control.db` and `var/analytics.duckdb` and loads demo catalog, semantic model, metric, governance, knowledge, dashboard, data product, and robot data.
-
-The demo analytical database contains deterministic synthetic O2O fresh-retail data from 2026-01-01 through 2026-12-27. Its eight domain and dimension tables include 23,639 sales detail rows for 8,714 orders, 3,000 customers, 120 SKUs, 63 fulfillment warehouses, 13,288 marketing rows, 8,714 delivery rows, and 29,484 supply-chain inventory snapshots. The data covers 7 regions, 21 cities, 4 sales channels, 10 primary categories, 40 secondary categories, 720 riders, membership tier, household structure, acquisition channel, campaign, coupon, payment method, delivery slot, weather, holiday, fulfillment status, rider employment type, vehicle, shift, supplier, and sourcing mode. Four semantic models publish 92 metrics across sales, marketing, logistics, and supply chain, including GMV, collected revenue, net revenue, gross profit, gross margin, average order value, campaign ROI, conversion, active warehouses and riders, fulfillment time, on-time rate, purchase price, sale price, inventory, waste, stockout, lead time, and turnover days.
+`make dev` starts the API, worker, and web portal together, waits for health checks, and stops all child processes on interruption. Local state is stored under `var/` and persists across restarts.
 
 Default services:
 
 - Portal: `http://127.0.0.1:3101`
 - API: `http://127.0.0.1:3102`
-- OpenAPI documentation: `http://127.0.0.1:3102/docs`
+- OpenAPI: `http://127.0.0.1:3102/openapi.json`
 
-You can also start each service separately:
+The services can also be started separately:
 
 ```bash
 make api
@@ -46,74 +58,48 @@ make worker
 make web
 ```
 
-Demo credentials:
+With `BI_BOOTSTRAP_DEMO=true`, first startup loads the synthetic commerce dataset and reusable examples. Set `BI_BOOTSTRAP_DEMO=false` for an empty control plane. Local bootstrap account passwords are supplied through runtime settings.
 
-```text
-Administrator: portal@bi-agent.local
-Business users: ops-east@bi-agent.local, marketing@bi-agent.local,
-                logistics@bi-agent.local, supply@bi-agent.local,
-                regional-viewer@bi-agent.local
-Shared password: bi-agent-demo
-```
+## Portal
 
-The demo also seeds five permission groups: 华东经营组、营销增长组、履约运营组、商品供应链组、区域经营观察组. They include memberships, metric, dimension, and semantic-model grants, direct user grants, an explicit deny example, and an expiring grant. The administrator grant form selects a business domain first and can authorize the whole domain, a specific metric, or a specific dimension. Whole-domain grants explicitly inherit to child resources, while child-level deny rules take precedence. Administrators can revoke any individual grant from the active-rules list, and the change applies on the next authorization check. Open **用户与数据权限** as the administrator to inspect and modify them.
+The portal uses a top navigation bar and five dedicated routes:
 
-After signing in, you can ask for net revenue by channel for last week, inspect the net revenue definition, investigate why net revenue changed, or generate a weekly net revenue brief. The portal also supports opening dashboards and reports, rerunning saved views, executing session-scoped robots, and inspecting structured results.
+1. **Dashboards** `/dashboards`: the signed-in user’s personal dashboard, including selected visible dashboards and enabled saved analyses published to the dashboard.
+2. **Custom Dashboards** `/custom-dashboards`: creation and publication of reusable dashboards composed from saved views. Published versions preserve audience and component definitions, and data permissions are checked for each viewer.
+3. **Data Agent** `/analysis`: the primary conversational workspace, arranged as conversation history, Agent dialogue, and result canvas. It supports history restoration, multi-turn queries, knowledge answers, comparisons, attribution, reports, saved analyses, and direct reruns.
+4. **Metric Center** `/metrics`: metric definitions, formulas, compatible dimensions, owners, versions, and publishing.
+5. **Catalog** `/catalog`: data sources, table schemas, semantic models, dimensions, warehouse models, and lineage.
 
-## Portal pages
+The root route redirects to `/dashboards`. Standalone reports and data products remain in their domain APIs and workflows.
 
-The portal uses a top navigation bar, a light workspace, and dedicated routes:
+## Model and embedding configuration
 
-1. **Dashboards** `/dashboards`: The signed-in user's personal dashboard. Its settings choose which viewable dashboards and enabled digital agents appear, and selections are saved by user. It does not list standalone data products or one-off analysis reports.
-2. **Custom Dashboards** `/custom-dashboards`: Creating, editing, and publishing reusable dashboards. Each component retains a fixed `QuerySpec` and `ChartSpec`, and permissions are revalidated for every viewer.
-3. **Data Agent** `/analysis`: Data questions, metric definitions, AI charts, attribution analysis, report generation, and publishing a completed analysis as a fixed-query dashboard.
-4. **Metric Center** `/metrics`: Metric definitions, expressions, base metrics, owners, units, and published versions.
-5. **Catalog** `/catalog`: Sources, table fields, semantic models, dimensions, and end-to-end lineage.
+The Data Agent requires an enabled OpenAI-compatible LLM configuration. Administrators can configure the endpoint, model, timeout, and API key in the portal. Platform settings take precedence over environment variables; API keys are encrypted in the control plane and read APIs expose only configuration status and a short suffix.
 
-The root route `/` redirects to Dashboards. Complex capabilities use dedicated pages instead of anchor sections on a single long page. A published analysis is stored as a dashboard with pinned metric versions and executes its fixed query without calling the LLM or NL2SQL planner.
+Environment-based configuration uses:
 
-Ports, authentication, storage paths, and worker polling can be configured through `.env`. `var/control.db` and `var/analytics.duckdb` are persistent files. Users, sessions, metric versions, views, reports, products, and robot run records remain available after restart.
+- `BI_LLM_BASE_URL`, `BI_LLM_API_KEY`, `BI_LLM_MODEL`, and `BI_LLM_TIMEOUT_SECONDS`
+- `BI_EMBEDDING_BASE_URL`, `BI_EMBEDDING_MODEL`, `BI_EMBEDDING_REVISION`, and `BI_EMBEDDING_DIMENSION`
+- `BI_EMBEDDING_TIMEOUT_SECONDS`, `BI_EMBEDDING_BATCH_SIZE`, and `BI_EMBEDDING_MAX_CONCURRENCY`
+
+The default embedding endpoint is `https://openrouter.ai/api/v1`, the model is `baai/bge-m3`, and the expected dimension is `1024`. When the embedding service is unavailable, exact alias and BM25 retrieval continue. If all non-exact channels fail and exact matching finds no result, the API returns a stable retrieval-unavailable error instead of treating the shortlist as empty.
 
 ## Authentication
 
-The portal signs in through `POST /api/v1/auth/login` and restores a session through `GET /api/v1/auth/me`. Passwords use salted PBKDF2-SHA256 hashes. Bearer tokens use HMAC-SHA256 signatures and include expiration times.
+The portal signs in through `POST /api/v1/auth/login` and restores identity through `GET /api/v1/auth/me`. Production and shared environments should enable `BI_REQUIRE_AUTH=true` and configure independent `BI_AUTH_SECRET` and `BI_PLATFORM_SECRET` values.
 
-For local testing, unauthenticated development mode accepts the `X-User-Id`, `X-Role`, and `X-Tenant-Id` trust headers. Production and shared environments should enable strict authentication:
-
-```bash
-export BI_REQUIRE_AUTH=true
-export BI_AUTH_SECRET='replace-with-a-long-random-secret'
-export BI_PLATFORM_SECRET='replace-with-a-separate-platform-encryption-secret'
-export BI_DEMO_PASSWORD='replace-the-demo-password'
-uv run bi-agent-api
-```
-
-In strict mode, every API endpoint except `/health`, login, and the OpenAPI pages requires a valid Bearer token.
-
-## LLM planner
-
-The analysis workspace requires an OpenAI-compatible endpoint to be configured and enabled. The model receives only semantic models and the published metric catalog and returns a `QuerySpec` or `ComparisonRequest` validated by Pydantic, the semantic catalog, and the compiler. Model output never contains executable SQL. Invalid JSON, failed calls, or unknown metric references return a stable planning error. Without an LLM, the workspace reports itself unavailable and does not run chat turns. The deterministic question planner is retained only for reproducible demo seeding and tests.
-
-```bash
-export BI_LLM_BASE_URL='https://model.example.com/v1'
-export BI_LLM_API_KEY='...'
-export BI_LLM_MODEL='your-model'
-export BI_LLM_TIMEOUT_SECONDS=30
-uv run bi-agent-api
-```
-
-Platform administrators can also configure the endpoint, model, timeout, and API key under **Model and Platform Settings** in the portal. Platform configuration takes precedence over these environment variables. API keys are encrypted before they are written to the control plane, and read APIs return only whether a key is configured and its final characters.
+Development mode can accept `X-User-Id`, `X-Role`, and `X-Tenant-Id` identity headers. With strict authentication enabled, every business endpoint requires a valid bearer token.
 
 ## Background worker
 
-The worker shares the API composition root and executes due robots according to `interval_minutes`:
+The worker reuses the API composition root and executes due robots according to `interval_minutes`:
 
 ```bash
 uv run bi-agent-worker --once
 uv run bi-agent-worker --poll-seconds 60
 ```
 
-An administrator token can also trigger the same scheduling logic through `POST /api/v1/robots/run-due`.
+Administrators can trigger the same scheduling pass through `POST /api/v1/robots/run-due`.
 
 ## Development checks
 
@@ -123,36 +109,36 @@ uv run ruff check .
 uv run pytest -q
 uv run mypy .
 
-cd apps/web
-npm run lint
-npm run build
+npm --prefix apps/web run lint
+npm --prefix apps/web run build
 ```
 
 ## Repository layout
 
-- `packages/bi-contracts`: Shared DTOs, authentication sessions, `QuerySpec`, message blocks, governance, and analysis contracts.
-- `packages/bi-platform`: Local users, password hashing, token login, and identity context.
+- `packages/bi-contracts`: Public DTOs, query and agent contracts, stream events, evidence, and domain interfaces.
+- `packages/bi-platform`: Local users, authentication, encrypted model settings, and identity context.
 - `packages/bi-catalog`: Data sources, catalog snapshots, transformation models, and warehouse materialization.
-- `packages/bi-semantic`: Semantic models, metric versions, and the SQLGlot compiler.
-- `packages/bi-query`: SQL guards, DuckDB execution, auditing, and result storage.
-- `packages/bi-governance`: Resource ACLs, row policies, and masking.
-- `packages/bi-lineage`: Asset lineage nodes, edges, and neighborhood queries.
-- `packages/bi-knowledge`: Knowledge documents, hybrid retrieval, and citations.
-- `packages/bi-analysis`: Period comparisons, contribution analysis, and reports.
-- `packages/bi-visual`: `ChartSpec`, saved views, and dashboards.
-- `packages/bi-agent`: Chat, SSE, planning, and robot execution adapters.
-- `packages/bi-products`: Data product and robot lifecycle management.
-- `apps/api`: FastAPI composition root.
+- `packages/bi-semantic`: Semantic models, metric versions, semantic binding, projection, and SQLGlot compilation.
+- `packages/bi-query`: Policy-aware query execution, SQL guards, DuckDB adapters, results, and audit records.
+- `packages/bi-retrieval`: Chinese analysis, BM25 and vector indexes, retrievers, RRF fusion, embeddings, and retrieval evaluation.
+- `packages/bi-governance`: Resource grants, row policies, and column masking.
+- `packages/bi-lineage`: Asset nodes, edges, runtime lineage, and neighborhood traversal.
+- `packages/bi-knowledge`: Knowledge documents, indexing, retrieval, and citations.
+- `packages/bi-analysis`: Comparisons, contributions, evidence, findings, hypotheses, and reports.
+- `packages/bi-visual`: Controlled charts, saved views, dashboards, and personal dashboard settings.
+- `packages/bi-agent`: Chat orchestration, planning, candidate judgment, retrieval planning, SSE, and task scheduling.
+- `packages/bi-products`: Data products, robots, schedules, and run history.
+- `apps/api`: FastAPI composition root and HTTP/SSE API.
 - `apps/worker`: Background task entry point.
-- `apps/web`: Next.js analytics portal.
+- `apps/web`: Next.js portal.
+
+## Design documentation
+
+- [Overall design](docs/design/overall-design.md)
+- [Natural-language retrieval and multi-agent design](docs/design/natural-language-retrieval-and-multi-agent-design.md)
 
 ## Contributing and security
 
-- [Contributing guide](CONTRIBUTING.md): Development setup, quality checks, documentation requirements, and submission guidance.
-- [Security policy](SECURITY.md): Vulnerability reporting and security scope.
-
-Issues and pull requests are welcome. Run `make check` and the frontend checks before submitting code. Changes to public behavior, contracts, or architecture boundaries must update the relevant design documentation and tests.
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).
+- [Contributing guide](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [License](LICENSE)

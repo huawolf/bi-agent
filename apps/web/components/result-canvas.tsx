@@ -1,6 +1,7 @@
 import type {
   ActionBlock,
   AnalysisBlock,
+  AnalysisEvent,
   AnalysisResult,
   ChartBlock,
   ChatTurn,
@@ -21,7 +22,7 @@ export function ResultCanvas({
 }: {
   blocks: MessageBlock[];
   turn?: ChatTurn;
-  onSave: (action: ActionBlock, turn: ChatTurn) => void;
+  onSave?: (action: ActionBlock, turn: ChatTurn) => void;
 }) {
   const textBlocks = blocks.filter((item): item is TextBlock => item.block_type === "text");
   const tableBlocks = blocks.filter((item): item is TableBlock => item.block_type === "table");
@@ -52,7 +53,11 @@ export function ResultCanvas({
       })}
 
       {analysisBlocks.map((block) => (
-        <AnalysisView analysis={block.analysis} key={block.block_id} />
+        <AnalysisView
+          analysis={block.analysis}
+          events={turn?.analysis_events ?? []}
+          key={block.block_id}
+        />
       ))}
 
       {reportBlocks.map((block) => (
@@ -98,7 +103,7 @@ export function ResultCanvas({
         />
       ))}
 
-      {actionBlocks.length && turn ? (
+      {onSave && actionBlocks.length && turn ? (
         <div className="result-actions">
           {actionBlocks.map((action) => (
             <button
@@ -109,7 +114,7 @@ export function ResultCanvas({
               type="button"
             >
               <Icon name={turn.saved_view ? "check" : "data"} size={15} />
-              {turn.saved_view ? "已保存分析结果" : "保存分析"}
+              {turn.saved_view ? "已保存到工作台" : action.label}
             </button>
           ))}
           {turn.saved_view ? (
@@ -121,7 +126,13 @@ export function ResultCanvas({
   );
 }
 
-function AnalysisView({ analysis }: { analysis: AnalysisResult }) {
+function AnalysisView({
+  analysis,
+  events,
+}: {
+  analysis: AnalysisResult;
+  events: AnalysisEvent[];
+}) {
   const positive = analysis.delta >= 0;
   return (
     <section className="analysis-result-card">
@@ -189,6 +200,21 @@ function AnalysisView({ analysis }: { analysis: AnalysisResult }) {
           </div>
         ))}
       </div>
+      {events.length ? (
+        <details className="analysis-process">
+          <summary>分析过程 · {events.length} 个事件</summary>
+          <ol>
+            {events.map((event) => (
+              <li key={`${event.run_id}-${event.sequence}`}>
+                <span>{event.title ?? event.message ?? event.event}</span>
+                {event.evidence_ids.length ? (
+                  <small>{event.evidence_ids.length} 条证据</small>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        </details>
+      ) : null}
       <p className="analysis-limitation">{analysis.limitations.join(" ")}</p>
     </section>
   );

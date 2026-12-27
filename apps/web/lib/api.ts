@@ -5,6 +5,8 @@ import type {
   CatalogSnapshot,
   ChatAvailability,
   ChatStreamEvent,
+  Conversation,
+  ConversationSummary,
   CustomDashboardDetail,
   CustomDashboardSummary,
   DashboardDraft,
@@ -95,9 +97,9 @@ export type MetricDraftPayload = {
     synonyms?: string[];
     description?: string;
     formula_description?: string;
-    metric_type: "atomic" | "derived";
+    metric_type: "atomic" | "derived" | "ratio" | "cumulative" | "conversion";
     aggregation?: "sum" | "avg" | "min" | "max" | "count" | "count_distinct" | null;
-    expression: string;
+    expression?: string | null;
     base_metrics?: Array<{ metric_id: string; version?: number | null }>;
     filters?: Array<{ field: string; operator: string; value: unknown }>;
     time_dimension?: string | null;
@@ -385,6 +387,16 @@ export function runRobot(robotId: string): Promise<RobotRun> {
   });
 }
 
+export function saveAnalysisTurn(
+  turnId: string,
+  publishToDashboard: boolean,
+): Promise<Robot> {
+  return jsonRequest<Robot>(`/api/v1/chat/turns/${turnId}/save-analysis`, {
+    method: "POST",
+    body: JSON.stringify({ publish_to_dashboard: publishToDashboard }),
+  });
+}
+
 export function getSavedView(viewId: string): Promise<SavedView> {
   return jsonRequest<SavedView>(`/api/v1/workspace/views/${viewId}`);
 }
@@ -411,6 +423,16 @@ export function saveView(payload: {
 
 export function getChatAvailability(): Promise<ChatAvailability> {
   return jsonRequest<ChatAvailability>("/api/v1/chat/availability");
+}
+
+export function getConversations(): Promise<ConversationSummary[]> {
+  return jsonRequest<ConversationSummary[]>("/api/v1/conversations");
+}
+
+export function getConversation(conversationId: string): Promise<Conversation> {
+  return jsonRequest<Conversation>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+  );
 }
 
 export async function streamChat(

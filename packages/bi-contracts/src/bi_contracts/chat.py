@@ -6,7 +6,12 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from bi_contracts.analysis import AnalysisResult, ComparisonRequest
+from bi_contracts.agent import AnalysisEvent
+from bi_contracts.analysis import (
+    AnalysisResult,
+    ComparisonRequest,
+    CompiledSqlSnapshot,
+)
 from bi_contracts.knowledge import KnowledgeCitation
 from bi_contracts.query import QuerySpec, ResultColumn, ResultSet
 from bi_contracts.visual import ChartSpec, SavedView
@@ -101,6 +106,14 @@ class ChatRequest(BaseModel):
     workspace_name: str | None = Field(default=None, max_length=256)
 
 
+class ChatAnalysisSaveRequest(BaseModel):
+    """Options used when saving one completed chat answer as a digital Agent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    publish_to_dashboard: bool = True
+
+
 class ChatAvailability(BaseModel):
     available: bool
     message: str
@@ -111,9 +124,12 @@ class ChatTurn(BaseModel):
     conversation_id: str
     user_text: str
     query_spec: QuerySpec | None = None
+    comparison_request: ComparisonRequest | None = None
     blocks: list[MessageBlock]
     result: ResultSet | None = None
     saved_view: SavedView | None = None
+    sql_snapshots: list[CompiledSqlSnapshot] = Field(default_factory=list)
+    analysis_events: list[AnalysisEvent] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -124,6 +140,14 @@ class Conversation(BaseModel):
     updated_at: datetime
 
 
+class ConversationSummary(BaseModel):
+    conversation_id: str
+    title: str
+    preview: str = ""
+    turn_count: int = Field(ge=0)
+    updated_at: datetime
+
+
 class ChatStreamEventType(str, Enum):
     TURN_STARTED = "turn.started"
     BLOCK_STARTED = "block.started"
@@ -131,6 +155,17 @@ class ChatStreamEventType(str, Enum):
     BLOCK_COMPLETED = "block.completed"
     TURN_COMPLETED = "turn.completed"
     TURN_FAILED = "turn.failed"
+    ANALYSIS_STARTED = "analysis.started"
+    PLAN_CREATED = "plan.created"
+    TASK_STARTED = "task.started"
+    TASK_PROGRESS = "task.progress"
+    TASK_COMPLETED = "task.completed"
+    TASK_FAILED = "task.failed"
+    EVIDENCE_CREATED = "evidence.created"
+    CLARIFICATION_REQUESTED = "clarification.requested"
+    REPORT_COMPLETED = "report.completed"
+    ANALYSIS_COMPLETED = "analysis.completed"
+    ANALYSIS_FAILED = "analysis.failed"
 
 
 class ChatStreamEvent(BaseModel):
@@ -139,6 +174,7 @@ class ChatStreamEvent(BaseModel):
     turn_id: str
     conversation_id: str
     block: MessageBlock | None = None
+    analysis_event: AnalysisEvent | None = None
     delta: str | None = None
     response: ChatTurn | None = None
     error_code: str | None = None

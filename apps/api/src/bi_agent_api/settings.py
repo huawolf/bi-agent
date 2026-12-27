@@ -16,6 +16,13 @@ class Settings:
     llm_api_key: str | None = None
     llm_model: str | None = None
     llm_timeout_seconds: float = 30.0
+    embedding_base_url: str | None = None
+    embedding_model: str = "baai/bge-m3"
+    embedding_revision: str = "openrouter-baai-bge-m3"
+    embedding_dimension: int = 1024
+    embedding_timeout_seconds: float = 8.0
+    embedding_batch_size: int = 32
+    embedding_max_concurrency: int = 3
     auth_secret: str = "bi-agent-development-secret-change-me"
     platform_secret: str | None = None
     auth_token_ttl_seconds: int = 8 * 60 * 60
@@ -41,6 +48,20 @@ class Settings:
             llm_api_key=os.getenv("BI_LLM_API_KEY"),
             llm_model=os.getenv("BI_LLM_MODEL"),
             llm_timeout_seconds=float(os.getenv("BI_LLM_TIMEOUT_SECONDS", "30")),
+            embedding_base_url=os.getenv("BI_EMBEDDING_BASE_URL"),
+            embedding_model=os.getenv("BI_EMBEDDING_MODEL", "baai/bge-m3"),
+            embedding_revision=os.getenv(
+                "BI_EMBEDDING_REVISION",
+                "openrouter-baai-bge-m3",
+            ),
+            embedding_dimension=int(os.getenv("BI_EMBEDDING_DIMENSION", "1024")),
+            embedding_timeout_seconds=float(
+                os.getenv("BI_EMBEDDING_TIMEOUT_SECONDS", "8")
+            ),
+            embedding_batch_size=int(os.getenv("BI_EMBEDDING_BATCH_SIZE", "32")),
+            embedding_max_concurrency=int(
+                os.getenv("BI_EMBEDDING_MAX_CONCURRENCY", "3")
+            ),
             auth_secret=os.getenv(
                 "BI_AUTH_SECRET",
                 "bi-agent-development-secret-change-me",

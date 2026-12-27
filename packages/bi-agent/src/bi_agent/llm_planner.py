@@ -8,7 +8,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-from bi_contracts import BiAgentError, ComparisonRequest, QuerySpec
+from bi_contracts import BiAgentError, ComparisonRequest, Principal, QuerySpec
 from bi_semantic import SemanticCatalog
 from pydantic import ValidationError
 
@@ -34,8 +34,19 @@ class OpenAICompatiblePlanner:
         self._api_key = api_key
         self._timeout_seconds = timeout_seconds
         self._transport = transport or self._urllib_transport
+        self._chat_completions_url = (
+            self._base_url
+            if self._base_url.endswith("/chat/completions")
+            else f"{self._base_url}/chat/completions"
+        )
 
-    def plan(self, question: str) -> QuerySpec:
+    def plan(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+    ) -> QuerySpec:
+        del principal
         try:
             payload = self._request_contract(
                 task="Create a QuerySpec that answers the user's BI question.",
@@ -60,7 +71,14 @@ class OpenAICompatiblePlanner:
                 status_code=502,
             ) from exc
 
-    def revise(self, question: str, base: QuerySpec) -> QuerySpec:
+    def revise(
+        self,
+        question: str,
+        base: QuerySpec,
+        *,
+        principal: Principal | None = None,
+    ) -> QuerySpec:
+        del principal
         try:
             payload = self._request_contract(
                 task=(
@@ -88,7 +106,13 @@ class OpenAICompatiblePlanner:
                 status_code=502,
             ) from exc
 
-    def plan_comparison(self, question: str) -> ComparisonRequest:
+    def plan_comparison(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+    ) -> ComparisonRequest:
+        del principal
         try:
             payload = self._request_contract(
                 task=(
@@ -160,7 +184,7 @@ class OpenAICompatiblePlanner:
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         response = self._transport(
-            f"{self._base_url}/chat/completions",
+            self._chat_completions_url,
             body,
             headers,
         )

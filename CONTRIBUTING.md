@@ -4,7 +4,10 @@ Thank you for your interest in `bi-agent`. Bug reports, documentation improvemen
 
 ## Before you start
 
-Read the [README](README.md) for product capabilities, local setup, and configuration before contributing.
+Read the [README](README.md) for product capabilities, local setup, and configuration before contributing. Architecture and cross-module behavior are documented in:
+
+- [Overall design](docs/design/overall-design.md)
+- [Natural-language retrieval and multi-agent design](docs/design/natural-language-retrieval-and-multi-agent-design.md)
 
 For substantial changes to product design, public contracts, or cross-module dependencies, open an issue describing the use case, proposed approach, and impact before implementing the change.
 

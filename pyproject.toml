@@ -17,6 +17,7 @@ dependencies = [
     "bi-platform",
     "bi-products",
     "bi-query",
+    "bi-retrieval",
     "bi-semantic",
     "bi-visual",
 ]
@@ -45,6 +46,7 @@ bi-lineage = { workspace = true }
 bi-platform = { workspace = true }
 bi-products = { workspace = true }
 bi-query = { workspace = true }
+bi-retrieval = { workspace = true }
 bi-semantic = { workspace = true }
 bi-visual = { workspace = true }
 

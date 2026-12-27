@@ -53,8 +53,14 @@ export type DimensionSelection = {
 export type QuerySpec = {
   model_ids: Array<{ model_id: string; version?: number | null }>;
   metrics: Array<{ metric_id: string; version?: number | null }>;
+  query_mode?: string;
   dimensions: DimensionSelection[];
   filters: FilterExpr[];
+  metric_filters?: Array<{
+    metric_id: string;
+    operator: string;
+    value: number;
+  }>;
   time_range?: TimeRange | null;
   order_by: Array<{ field: string; direction: "asc" | "desc" }>;
   limit: number;
@@ -206,6 +212,18 @@ export type ReportBlock = {
   summary: string;
 };
 
+export type AnalysisEvent = {
+  event: string;
+  run_id: string;
+  sequence: number;
+  task_id?: string | null;
+  title?: string | null;
+  status?: string | null;
+  evidence_ids: string[];
+  message?: string | null;
+  error_code?: string | null;
+};
+
 export type MessageBlock =
   | TextBlock
   | TableBlock
@@ -221,9 +239,20 @@ export type ChatTurn = {
   conversation_id: string;
   user_text: string;
   query_spec?: QuerySpec | null;
+  comparison_request?: Record<string, unknown> | null;
   blocks: MessageBlock[];
   result?: ResultSet | null;
   saved_view?: SavedView | null;
+  sql_snapshots?: Array<{
+    query_run_id: string;
+    purpose: string;
+    dialect: string;
+    sql: string;
+    parameters: Record<string, unknown>;
+    metric_versions: MetricVersionCitation[];
+    compiled_at: string;
+  }>;
+  analysis_events?: AnalysisEvent[];
   created_at: string;
 };
 
@@ -239,15 +268,42 @@ export type ChatStreamEvent = {
     | "block.delta"
     | "block.completed"
     | "turn.completed"
-    | "turn.failed";
+    | "turn.failed"
+    | "analysis.started"
+    | "plan.created"
+    | "task.started"
+    | "task.progress"
+    | "task.completed"
+    | "task.failed"
+    | "evidence.created"
+    | "clarification.requested"
+    | "report.completed"
+    | "analysis.completed"
+    | "analysis.failed";
   event_id: string;
   turn_id: string;
   conversation_id: string;
   block?: MessageBlock;
+  analysis_event?: AnalysisEvent;
   delta?: string;
   response?: ChatTurn;
   error_code?: string;
   error_message?: string;
+};
+
+export type Conversation = {
+  conversation_id: string;
+  owner?: string | null;
+  turns: ChatTurn[];
+  updated_at: string;
+};
+
+export type ConversationSummary = {
+  conversation_id: string;
+  title: string;
+  preview: string;
+  turn_count: number;
+  updated_at: string;
 };
 
 export type MetricVersion = {
@@ -261,9 +317,9 @@ export type MetricVersion = {
     description: string;
     formula_description: string;
     model_id: string;
-    metric_type: "atomic" | "derived";
+    metric_type: "atomic" | "derived" | "ratio" | "cumulative" | "conversion";
     aggregation?: string | null;
-    expression: string;
+    expression?: string | null;
     base_metrics: Array<{
       metric_id: string;
       version?: number | null;
@@ -327,6 +383,12 @@ export type DimensionDefinition = {
   data_type: string;
   description: string;
   synonyms: string[];
+  values: Array<{
+    value: string;
+    display_name?: string | null;
+    aliases: string[];
+    hierarchy_path: string[];
+  }>;
 };
 
 export type SemanticModelVersion = {
@@ -528,8 +590,17 @@ export type Robot = {
   definition: {
     name: string;
     description: string;
+    question?: string;
+    source_turn_id?: string | null;
     capability: "query" | "analysis" | "report" | "knowledge";
     instruction: string;
+    sql_snapshots?: Array<{
+      query_run_id: string;
+      purpose: string;
+      dialect: string;
+      sql: string;
+    }>;
+    visible_on_dashboard?: boolean;
     interval_minutes?: number | null;
     enabled: boolean;
   };
