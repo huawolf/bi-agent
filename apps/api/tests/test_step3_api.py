@@ -45,6 +45,32 @@ def test_seeded_dashboard_product_and_robots_are_available(client: TestClient) -
     }
 
 
+def test_data_overview_seeds_visible_team_custom_dashboards(
+    client: TestClient,
+) -> None:
+    headers = {"X-User-Id": "portal@bi-agent.local", "X-Role": "admin"}
+    response = client.get("/api/v1/custom-dashboards", headers=headers)
+
+    assert response.status_code == 200
+    dashboards = {item["dashboard_id"]: item for item in response.json()}
+    assert {
+        "commerce_overview",
+        "east_operations_custom",
+        "marketing_growth_custom",
+        "fulfillment_operations_custom",
+        "supply_chain_custom",
+    } <= dashboards.keys()
+    assert all(
+        dashboards[dashboard_id]["total_widget_count"] == 2
+        for dashboard_id in (
+            "east_operations_custom",
+            "marketing_growth_custom",
+            "fulfillment_operations_custom",
+            "supply_chain_custom",
+        )
+    )
+
+
 def test_conversation_revises_query_spec_on_follow_up(client: TestClient) -> None:
     headers = {"X-User-Id": "analyst@example.com"}
     first = client.post(

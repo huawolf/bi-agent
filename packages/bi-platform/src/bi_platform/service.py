@@ -16,6 +16,7 @@ from bi_contracts import (
     LoginRequest,
     Principal,
     UnauthorizedError,
+    UserAccount,
 )
 from pydantic import ValidationError
 from sqlalchemy import JSON, Boolean, Column, DateTime, MetaData, String, Table
@@ -129,6 +130,29 @@ class AuthService:
                 f"User {user_id} already exists in tenant {tenant_id}",
             ) from exc
         return principal
+
+    def list_users(self, tenant_id: str = "default") -> list[UserAccount]:
+        with Session(self._engine) as session:
+            rows = (
+                session.execute(
+                    users.select()
+                    .where(users.c.tenant_id == tenant_id)
+                    .order_by(users.c.created_at, users.c.user_id)
+                )
+                .mappings()
+                .all()
+            )
+        return [
+            UserAccount(
+                user_id=str(row["user_id"]),
+                tenant_id=str(row["tenant_id"]),
+                display_name=str(row["display_name"]),
+                roles=[str(role) for role in row["roles"]],
+                enabled=bool(row["enabled"]),
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
 
     def login(self, request: LoginRequest) -> AuthSession:
         with Session(self._engine) as session:

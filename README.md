@@ -1,8 +1,8 @@
 # bi-agent
 
-`bi-agent` is an open-source, AI-native business intelligence platform built with Python, Next.js, SQLite, and DuckDB. It provides catalogs, warehouse materialization, semantic models, metric management, data products, lineage, authentication, and governance, together with a web analytics portal and a unified chat interface for data questions, business knowledge, AI-generated tables and charts, attribution analysis, reports, and digital robots.
+`bi-agent` is an open-source, AI-native business intelligence platform built with Python, Next.js, SQLite, and DuckDB. It provides catalogs, warehouse materialization, semantic models, metric management, data products, lineage, authentication, and governance, together with a web analytics portal and a unified chat interface for data questions, business knowledge, AI-generated tables and charts, attribution analysis, reports, and digital agents.
 
-The current release includes shared contracts, an end-to-end query workflow, knowledge retrieval, analysis reports, dashboards, data products, robots, warehouse modeling, lineage, and a background worker.
+The current release includes shared contracts, an end-to-end query workflow, knowledge retrieval, analysis reports, dashboards, data products, digital agents, warehouse modeling, lineage, and a background worker.
 
 ## Implemented capabilities
 
@@ -11,11 +11,11 @@ The current release includes shared contracts, an end-to-end query workflow, kno
 - **Semantic models and metrics:** Versioned semantic models, metric drafts, revision conflict detection, immutable published versions, pinned dependencies for derived metrics, and SQLGlot compilation.
 - **Unified query pipeline:** `QuerySpec -> semantic resolution -> policy evaluation -> SQL guard -> read-only execution -> ResultSet`. Every execution records metric versions, SQL, policies, and timing.
 - **Governance:** Resource ACLs, row-level filters, column-level masks, and development and strict authentication modes.
-- **Intelligent analysis:** Structured chat and SSE, multi-turn `QuerySpec` revisions, an OpenAI-compatible LLM planner, and deterministic fallback.
+- **Intelligent analysis:** Structured chat and SSE, multi-turn `QuerySpec` revisions, and an OpenAI-compatible LLM planner. The analysis workspace requires a configured and enabled LLM.
 - **Knowledge retrieval:** Document chunking, hybrid retrieval, metric-definition answers, and traceable citations.
 - **Analysis reports:** Period comparisons, dimensional contribution analysis, finding classification, evidence run IDs, and persisted reports.
 - **Visualization:** Controlled `ChartSpec` objects, bar, line, and metric-card charts, saved views, dashboard drafts, and immutable published versions.
-- **Data products and robots:** Product resource aggregation and publishing, robot definitions, manual runs, scheduled run records, and worker execution.
+- **Data products and digital agents:** Product resource aggregation and publishing, agent definitions, manual runs, scheduled run records, and worker execution.
 - **Lineage:** Nodes and edges for sources, tables, models, metrics, transformations, views, dashboards, products, robots, and reports.
 
 ## Local development
@@ -30,7 +30,7 @@ make dev
 
 `make dev` runs `bi-agent-local`, which starts the API, worker, and web portal in one terminal, checks frontend dependencies, waits for service health, and cleans up all child processes when interrupted. On first run it creates `var/control.db` and `var/analytics.duckdb` and loads demo catalog, semantic model, metric, governance, knowledge, dashboard, data product, and robot data.
 
-The demo analytical database contains deterministic synthetic fresh-retail orders from 2026-01-01 through 2026-12-27: 3,036 orders and 8,210 order-item rows, plus `fact_order`, `dim_customer`, `dim_sku`, and `dim_warehouse` helper tables. It covers 7 regions, 13 cities, 28 fulfillment locations, 4 sales channels, 8 primary categories, 24 secondary categories, 72 SKUs, and 705 customers, together with membership tier, household structure, acquisition channel, campaign, coupon, payment method, delivery window, weather, holiday, and fulfillment status dimensions. The semantic model publishes 37 metrics, including GMV, collected revenue, net revenue, gross profit, gross margin, average order value, discount rate, fulfillment cost, on-time rate, delay rate, cancellation rate, refund rate, repurchase rate, and complaint rate.
+The demo analytical database contains deterministic synthetic O2O fresh-retail data from 2026-01-01 through 2026-12-27. Its eight domain and dimension tables include 23,639 sales detail rows for 8,714 orders, 3,000 customers, 120 SKUs, 63 fulfillment warehouses, 13,288 marketing rows, 8,714 delivery rows, and 29,484 supply-chain inventory snapshots. The data covers 7 regions, 21 cities, 4 sales channels, 10 primary categories, 40 secondary categories, 720 riders, membership tier, household structure, acquisition channel, campaign, coupon, payment method, delivery slot, weather, holiday, fulfillment status, rider employment type, vehicle, shift, supplier, and sourcing mode. Four semantic models publish 92 metrics across sales, marketing, logistics, and supply chain, including GMV, collected revenue, net revenue, gross profit, gross margin, average order value, campaign ROI, conversion, active warehouses and riders, fulfillment time, on-time rate, purchase price, sale price, inventory, waste, stockout, lead time, and turnover days.
 
 Default services:
 
@@ -49,9 +49,14 @@ make web
 Demo credentials:
 
 ```text
-Username: portal@bi-agent.local
-Password: bi-agent-demo
+Administrator: portal@bi-agent.local
+Business users: ops-east@bi-agent.local, marketing@bi-agent.local,
+                logistics@bi-agent.local, supply@bi-agent.local,
+                regional-viewer@bi-agent.local
+Shared password: bi-agent-demo
 ```
+
+The demo also seeds five permission groups: 华东经营组、营销增长组、履约运营组、商品供应链组、区域经营观察组. They include memberships, metric, dimension, and semantic-model grants, direct user grants, an explicit deny example, and an expiring grant. The administrator grant form selects a business domain first and can authorize the whole domain, a specific metric, or a specific dimension. Whole-domain grants explicitly inherit to child resources, while child-level deny rules take precedence. Administrators can revoke any individual grant from the active-rules list, and the change applies on the next authorization check. Open **用户与数据权限** as the administrator to inspect and modify them.
 
 After signing in, you can ask for net revenue by channel for last week, inspect the net revenue definition, investigate why net revenue changed, or generate a weekly net revenue brief. The portal also supports opening dashboards and reports, rerunning saved views, executing session-scoped robots, and inspecting structured results.
 
@@ -59,14 +64,13 @@ After signing in, you can ask for net revenue by channel for last week, inspect 
 
 The portal uses a top navigation bar, a light workspace, and dedicated routes:
 
-1. **Dashboards** `/dashboards`: The default page, aggregating published dashboards, data products, robots, and analysis reports.
-2. **My Data** `/data`: Saved analytical views that revalidate permissions and execute semantic queries when opened.
-3. **Analysis Workspace** `/analysis`: Data questions, metric definitions, AI charts, attribution analysis, report generation, and saving results.
+1. **Dashboards** `/dashboards`: The signed-in user's personal dashboard. Its settings choose which viewable dashboards and enabled digital agents appear, and selections are saved by user. It does not list standalone data products or one-off analysis reports.
+2. **Custom Dashboards** `/custom-dashboards`: Creating, editing, and publishing reusable dashboards. Each component retains a fixed `QuerySpec` and `ChartSpec`, and permissions are revalidated for every viewer.
+3. **Data Agent** `/analysis`: Data questions, metric definitions, AI charts, attribution analysis, report generation, and publishing a completed analysis as a fixed-query dashboard.
 4. **Metric Center** `/metrics`: Metric definitions, expressions, base metrics, owners, units, and published versions.
-5. **Custom Dashboards** `/custom-dashboards`: Personal dashboard publishing with components filtered by the viewer's data permissions.
-6. **Catalog** `/catalog`: Sources, table fields, semantic models, dimensions, and end-to-end lineage.
+5. **Catalog** `/catalog`: Sources, table fields, semantic models, dimensions, and end-to-end lineage.
 
-The root route `/` redirects to Dashboards. Complex capabilities use dedicated pages instead of anchor sections on a single long page.
+The root route `/` redirects to Dashboards. Complex capabilities use dedicated pages instead of anchor sections on a single long page. A published analysis is stored as a dashboard with pinned metric versions and executes its fixed query without calling the LLM or NL2SQL planner.
 
 Ports, authentication, storage paths, and worker polling can be configured through `.env`. `var/control.db` and `var/analytics.duckdb` are persistent files. Users, sessions, metric versions, views, reports, products, and robot run records remain available after restart.
 
@@ -88,7 +92,7 @@ In strict mode, every API endpoint except `/health`, login, and the OpenAPI page
 
 ## LLM planner
 
-The deterministic planner is enabled by default. When an OpenAI-compatible endpoint is configured, the model receives only semantic models and the published metric catalog and returns a `QuerySpec` or `ComparisonRequest` validated by Pydantic, the semantic catalog, and the compiler. Model output never contains executable SQL. Invalid JSON, failed calls, or unknown metric references fall back to the deterministic planner.
+The analysis workspace requires an OpenAI-compatible endpoint to be configured and enabled. The model receives only semantic models and the published metric catalog and returns a `QuerySpec` or `ComparisonRequest` validated by Pydantic, the semantic catalog, and the compiler. Model output never contains executable SQL. Invalid JSON, failed calls, or unknown metric references return a stable planning error. Without an LLM, the workspace reports itself unavailable and does not run chat turns. The deterministic question planner is retained only for reproducible demo seeding and tests.
 
 ```bash
 export BI_LLM_BASE_URL='https://model.example.com/v1'

@@ -299,7 +299,7 @@ function LineageView({ graph }: { graph: LineageGraph }) {
       dashboard: "看板",
       report: "报告",
       data_product: "数据产品",
-      robot: "机器人",
+      robot: "数字 Agent",
       transformation: "转换模型",
     };
     return order

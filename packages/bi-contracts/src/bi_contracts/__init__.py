@@ -10,7 +10,7 @@ from bi_contracts.analysis import (
     ReportGenerateRequest,
     ReportSection,
 )
-from bi_contracts.auth import AuthSession, LoginRequest
+from bi_contracts.auth import AuthSession, LoginRequest, UserAccount
 from bi_contracts.catalog import (
     CatalogColumn,
     CatalogSnapshot,
@@ -23,6 +23,7 @@ from bi_contracts.chat import (
     AnalysisBlock,
     ArtifactRefBlock,
     ChartBlock,
+    ChatAvailability,
     ChatMode,
     ChatRequest,
     ChatStreamEvent,
@@ -97,6 +98,8 @@ from bi_contracts.product import (
     DataProductPublishRequest,
     DataProductStatus,
     DataProductVersion,
+    PersonalDashboardSettings,
+    PersonalDashboardSettingsUpdate,
     ResourceReference,
     Robot,
     RobotCapability,
@@ -176,6 +179,7 @@ __all__ = [
     "ChartEncoding",
     "ChartSpec",
     "ChartType",
+    "ChatAvailability",
     "ChatMode",
     "ChatRequest",
     "ChatStreamEvent",
@@ -197,6 +201,8 @@ __all__ = [
     "DashboardVisibility",
     "DashboardWidget",
     "DashboardWidgetAccess",
+    "PersonalDashboardSettings",
+    "PersonalDashboardSettingsUpdate",
     "DataAccessGrant",
     "DataAccessGrantCreateRequest",
     "DataProductCreateRequest",
@@ -282,4 +288,5 @@ __all__ = [
     "TransformationModelCreateRequest",
     "UnsupportedCapabilityError",
     "UnauthorizedError",
+    "UserAccount",
 ]

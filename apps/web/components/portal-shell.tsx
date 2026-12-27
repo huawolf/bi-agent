@@ -30,19 +30,13 @@ const NAVIGATION: Array<{
   {
     href: "/custom-dashboards",
     label: "定制看板",
-    description: "我的发布与共享",
+    description: "组装与发布",
     icon: "dashboard",
   },
   {
-    href: "/data",
-    label: "我的数据",
-    description: "保存的分析结果",
-    icon: "data",
-  },
-  {
     href: "/analysis",
-    label: "分析工作台",
-    description: "智能问数与归因",
+    label: "数据 Agent",
+    description: "问数、分析与发布",
     icon: "analysis",
   },
   {
@@ -183,7 +177,15 @@ export function PortalShell({ children }: { children: ReactNode }) {
           </form>
           <div className="demo-account">
             <span>演示账号</span>
-            <code>portal@bi-agent.local</code>
+            <div className="demo-account-list">
+              <code>portal@bi-agent.local</code>
+              <code>ops-east@bi-agent.local</code>
+              <code>marketing@bi-agent.local</code>
+              <code>logistics@bi-agent.local</code>
+              <code>supply@bi-agent.local</code>
+              <code>regional-viewer@bi-agent.local</code>
+            </div>
+            <span>统一密码</span>
             <code>bi-agent-demo</code>
           </div>
         </section>

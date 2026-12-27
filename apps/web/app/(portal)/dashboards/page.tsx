@@ -4,65 +4,79 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import {
-  getDashboard,
-  getDashboards,
-  getProducts,
-  getReport,
-  getReports,
+  getCustomDashboard,
+  getCustomDashboards,
+  getPersonalDashboardSettings,
   getRobots,
-  getSavedView,
   runQuery,
   runRobot,
+  updatePersonalDashboardSettings,
 } from "@/lib/api";
 import type {
   AnalysisResult,
-  DashboardVersion,
-  DataProductVersion,
+  CustomDashboardDetail,
+  CustomDashboardSummary,
+  PersonalDashboardSettings,
   ReportDocument,
   ResultSet,
   Robot,
   RobotRun,
-  SavedView,
 } from "@/lib/types";
 
 import { ChartRenderer, DataTable, formatCell } from "@/components/chart-renderer";
 import { Icon } from "@/components/icons";
 import { InlineError, PageHeader, PageLoading } from "@/components/page-header";
 
-type DashboardPreview = {
-  dashboard: DashboardVersion;
-  view: SavedView;
-  result: ResultSet;
-};
-
 export default function DashboardsPage() {
-  const [dashboards, setDashboards] = useState<DashboardVersion[]>([]);
-  const [products, setProducts] = useState<DataProductVersion[]>([]);
+  const [availableDashboards, setAvailableDashboards] = useState<
+    CustomDashboardSummary[]
+  >([]);
+  const [dashboards, setDashboards] = useState<CustomDashboardSummary[]>([]);
+  const [availableRobots, setAvailableRobots] = useState<Robot[]>([]);
+  const [detail, setDetail] = useState<CustomDashboardDetail>();
+  const [results, setResults] = useState<Record<string, ResultSet>>({});
   const [robots, setRobots] = useState<Robot[]>([]);
-  const [reports, setReports] = useState<ReportDocument[]>([]);
-  const [preview, setPreview] = useState<DashboardPreview>();
-  const [selectedReport, setSelectedReport] = useState<ReportDocument>();
   const [robotPreview, setRobotPreview] = useState<{ robot: Robot; run: RobotRun }>();
   const [runningRobot, setRunningRobot] = useState<string>();
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [settings, setSettings] = useState<PersonalDashboardSettings>({
+    dashboard_ids: [],
+    robot_ids: [],
+    configured: false,
+  });
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [draftDashboardIds, setDraftDashboardIds] = useState<string[]>([]);
+  const [draftRobotIds, setDraftRobotIds] = useState<string[]>([]);
+  const [savingSettings, setSavingSettings] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
 
   useEffect(() => {
     async function load() {
       try {
-        const [dashboardItems, productItems, robotItems, reportItems] = await Promise.all([
-          getDashboards(),
-          getProducts(),
-          getRobots(),
-          getReports(),
+        const [dashboardItems, robotItems, savedSettings] = await Promise.all([
+          getCustomDashboards(),
+          getRobots(true),
+          getPersonalDashboardSettings(),
         ]);
-        setDashboards(dashboardItems);
-        setProducts(productItems);
-        setRobots(robotItems);
-        setReports(reportItems);
-        setSelectedReport(reportItems[0]);
-        if (dashboardItems[0]) await openDashboard(dashboardItems[0].dashboard_id);
+        const orderedDashboards = [...dashboardItems].sort((left, right) => {
+          const leftOfficial = left.owner === "portal@bi-agent.local" ? 0 : 1;
+          const rightOfficial = right.owner === "portal@bi-agent.local" ? 0 : 1;
+          return leftOfficial - rightOfficial;
+        });
+        const displayed = selectDisplayedItems(
+          orderedDashboards,
+          robotItems,
+          savedSettings,
+        );
+        setAvailableDashboards(orderedDashboards);
+        setAvailableRobots(robotItems);
+        setSettings(savedSettings);
+        setDashboards(displayed.dashboards);
+        setRobots(displayed.robots);
+        if (displayed.dashboards[0]) {
+          await openDashboard(displayed.dashboards[0].dashboard_id);
+        }
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "数据大盘加载失败");
       } finally {
@@ -76,12 +90,18 @@ export default function DashboardsPage() {
     setPreviewLoading(true);
     setError(undefined);
     try {
-      const dashboard = await getDashboard(dashboardId);
-      const widget = dashboard.widgets[0];
-      if (!widget) return;
-      const view = await getSavedView(widget.view_id);
-      const result = await runQuery(view.query_spec);
-      setPreview({ dashboard, view, result });
+      const dashboard = await getCustomDashboard(dashboardId);
+      const allowedWidgets = dashboard.widgets.filter(
+        (item) => item.allowed && item.query_spec,
+      );
+      const entries = await Promise.all(
+        allowedWidgets.map(async (item) => [
+          item.widget.view_id,
+          await runQuery(item.query_spec!),
+        ] as const),
+      );
+      setDetail(dashboard);
+      setResults(Object.fromEntries(entries));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "大盘加载失败");
     } finally {
@@ -95,83 +115,182 @@ export default function DashboardsPage() {
     try {
       const run = await runRobot(robot.robot_id);
       setRobotPreview({ robot, run });
-      if (run.status === "failed") setError(run.error ?? "机器人运行失败");
+      if (run.status === "failed") setError(run.error ?? "数字 Agent 运行失败");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "机器人运行失败");
+      setError(cause instanceof Error ? cause.message : "数字 Agent 运行失败");
     } finally {
       setRunningRobot(undefined);
     }
   }
 
-  async function openReport(report: ReportDocument) {
+  function toggleSettings() {
+    if (!settingsOpen) {
+      setDraftDashboardIds(
+        settings.configured
+          ? availableDashboards
+              .filter((item) => settings.dashboard_ids.includes(item.dashboard_id))
+              .map((item) => item.dashboard_id)
+          : availableDashboards.map((item) => item.dashboard_id),
+      );
+      setDraftRobotIds(
+        settings.configured
+          ? availableRobots
+              .filter((item) => settings.robot_ids.includes(item.robot_id))
+              .map((item) => item.robot_id)
+          : availableRobots.map((item) => item.robot_id),
+      );
+    }
+    setSettingsOpen((value) => !value);
+  }
+
+  async function saveDashboardSettings() {
+    setSavingSettings(true);
+    setError(undefined);
     try {
-      setSelectedReport(await getReport(report.report_id));
+      const saved = await updatePersonalDashboardSettings({
+        dashboard_ids: draftDashboardIds,
+        robot_ids: draftRobotIds,
+      });
+      const displayed = selectDisplayedItems(
+        availableDashboards,
+        availableRobots,
+        saved,
+      );
+      setSettings(saved);
+      setDashboards(displayed.dashboards);
+      setRobots(displayed.robots);
+      setSettingsOpen(false);
+
+      const selectedDashboardId = displayed.dashboards.find(
+        (item) => item.dashboard_id === detail?.dashboard.dashboard_id,
+      )?.dashboard_id;
+      if (selectedDashboardId) {
+        await openDashboard(selectedDashboardId);
+      } else {
+        setDetail(undefined);
+        setResults({});
+        if (displayed.dashboards[0]) {
+          await openDashboard(displayed.dashboards[0].dashboard_id);
+        }
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "报告加载失败");
+      setError(cause instanceof Error ? cause.message : "数据大盘设置保存失败");
+    } finally {
+      setSavingSettings(false);
     }
   }
 
   if (loading) return <PageLoading label="正在生成数据大盘..." />;
-
-  const rows = preview?.result.rows ?? [];
-  const revenueField = preview?.view.chart_spec.encoding.y[0];
-  const total = revenueField
-    ? rows.reduce((sum, row) => sum + Number(row[revenueField] ?? 0), 0)
-    : 0;
-  const leader = rows[0];
-  const dimensionField = preview?.view.chart_spec.encoding.x;
+  const accessibleWidgetCount = dashboards.reduce(
+    (total, item) => total + item.accessible_widget_count,
+    0,
+  );
 
   return (
     <div className="page-stack">
       <PageHeader
         actions={
-          <Link className="button button-primary" href="/analysis">
-            <Icon name="analysis" size={16} />
-            发起智能分析
-          </Link>
+          <button
+            className="button button-secondary"
+            onClick={toggleSettings}
+            type="button"
+          >
+            <Icon name="dashboard" size={16} />
+            {settingsOpen ? "收起设置" : "数据大盘设置"}
+          </button>
         }
-        description="汇总已发布的数据看板、业务产品和数字机器人，作为进入分析场景的统一入口。"
+        description="汇总当前用户可见的官方看板、团队定制看板和个人发布的分析看板，组件始终按实时权限执行。"
         eyebrow="BUSINESS OVERVIEW"
         title="数据大盘"
       />
       {error ? <InlineError message={error} /> : null}
 
+      {settingsOpen ? (
+        <section className="surface-card personal-dashboard-settings">
+          <div className="card-heading compact-heading">
+            <div>
+              <span className="section-kicker">PERSONAL DASHBOARD</span>
+              <h2>选择数据大盘展示内容</h2>
+              <p>设置只影响当前账号。看板和 Agent 可用权限变化后，数据大盘会立即隐藏无权访问的项目。</p>
+            </div>
+            <span className="count-badge">
+              {draftDashboardIds.length + draftRobotIds.length} 项已选择
+            </span>
+          </div>
+          <div className="personal-dashboard-selection-grid">
+            <SelectionGroup
+              emptyText="当前没有可见的看板"
+              items={availableDashboards.map((item) => ({
+                id: item.dashboard_id,
+                label: item.name,
+                meta: `${item.owner === "portal@bi-agent.local" ? "官方" : "定制"} · V${item.version}`,
+              }))}
+              onToggle={(id) => setDraftDashboardIds((current) => toggleId(current, id))}
+              selectedIds={draftDashboardIds}
+              title="展示哪些看板"
+            />
+            <SelectionGroup
+              emptyText="当前没有可用的 Agent"
+              items={availableRobots.map((item) => ({
+                id: item.robot_id,
+                label: item.definition.name,
+                meta: capabilityLabel(item.definition.capability),
+              }))}
+              onToggle={(id) => setDraftRobotIds((current) => toggleId(current, id))}
+              selectedIds={draftRobotIds}
+              title="展示哪些数字 Agent"
+            />
+          </div>
+          <div className="creator-footer">
+            <button
+              className="text-button"
+              onClick={() => {
+                setDraftDashboardIds(availableDashboards.map((item) => item.dashboard_id));
+                setDraftRobotIds(availableRobots.map((item) => item.robot_id));
+              }}
+              type="button"
+            >
+              展示全部可用项目
+            </button>
+            <div className="personal-dashboard-settings-actions">
+              <button
+                className="button button-secondary"
+                onClick={() => setSettingsOpen(false)}
+                type="button"
+              >
+                取消
+              </button>
+              <button
+                className="button button-primary"
+                disabled={savingSettings}
+                onClick={() => void saveDashboardSettings()}
+                type="button"
+              >
+                {savingSettings ? "正在保存..." : "保存设置"}
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
       <section className="summary-row dashboard-summary">
-        <article className="summary-card summary-card-primary">
-          <span className="summary-icon">
-            <Icon name="chart" size={19} />
-          </span>
-          <div>
-            <small>{preview?.view.chart_spec.labels[revenueField ?? ""] ?? "经营指标"}</small>
-            <strong>{rows.length ? formatCell(total) : "—"}</strong>
-            <em>当前大盘汇总</em>
-          </div>
-        </article>
-        <article className="summary-card">
-          <span className="summary-icon">
-            <Icon name="analysis" size={19} />
-          </span>
-          <div>
-            <small>领先维度</small>
-            <strong>{leader && dimensionField ? formatCell(leader[dimensionField]) : "—"}</strong>
-            <em>{leader && revenueField ? formatCell(leader[revenueField]) : "等待数据"}</em>
-          </div>
-        </article>
-        <DashboardStat icon="dashboard" label="已发布看板" value={dashboards.length} detail="稳定版本" />
-        <DashboardStat icon="robot" label="数字机器人" value={robots.length} detail="可立即运行" />
+        <DashboardStat icon="dashboard" label="展示看板" value={dashboards.length} detail={`共 ${availableDashboards.length} 个可用`} />
+        <DashboardStat icon="chart" label="可用组件" value={accessibleWidgetCount} detail="按当前权限统计" />
+        <DashboardStat icon="robot" label="数字 Agent" value={robots.length} detail={`共 ${availableRobots.length} 个可用`} />
+        <DashboardStat icon="analysis" label="当前版本" value={detail?.dashboard.version ?? 0} detail={detail?.dashboard.name ?? "暂无看板"} />
       </section>
 
       <section className="dashboard-stage">
         <div className="dashboard-card-header">
           <div>
-            <span className="section-kicker">PUBLISHED DASHBOARD</span>
-            <h2>{preview?.dashboard.name ?? "暂无已发布看板"}</h2>
-            <p>{preview?.dashboard.description}</p>
+            <span className="section-kicker">VISIBLE DASHBOARD</span>
+            <h2>{detail?.dashboard.name ?? "暂无可见看板"}</h2>
+            <p>{detail?.dashboard.description}</p>
           </div>
           <div className="dashboard-switcher">
             {dashboards.map((dashboard) => (
               <button
-                className={preview?.dashboard.dashboard_id === dashboard.dashboard_id ? "active" : ""}
+                className={detail?.dashboard.dashboard_id === dashboard.dashboard_id ? "active" : ""}
                 key={dashboard.dashboard_id}
                 onClick={() => void openDashboard(dashboard.dashboard_id)}
                 type="button"
@@ -182,87 +301,106 @@ export default function DashboardsPage() {
           </div>
         </div>
 
-        {preview ? (
-          <div className="dashboard-content-grid">
-            <div className="dashboard-chart-area">
-              <div className="visual-heading">
-                <div>
-                  <span>{preview.view.chart_spec.title}</span>
-                  <small>{preview.view.description || "由统一语义层实时计算"}</small>
-                </div>
-                {previewLoading ? <span className="loading-pip" /> : <span className="live-badge"><i />实时</span>}
-              </div>
-              <ChartRenderer chart={preview.view.chart_spec} rows={preview.result.rows} />
+        {detail ? (
+          <>
+            <div className="dashboard-discovery-meta">
+              <span className="source-badge">
+                {detail.dashboard.owner === "portal@bi-agent.local"
+                  ? "官方看板"
+                  : "用户看板"}
+              </span>
+              <span>{detail.dashboard.folder}</span>
+              <span>{detail.dashboard.owner || "系统"}</span>
+              <span>{detail.widgets.filter((item) => item.allowed).length} 个组件可查看</span>
+              {previewLoading ? (
+                <span className="loading-pip" />
+              ) : (
+                <span className="live-badge"><i />固定查询执行</span>
+              )}
             </div>
-            <div className="dashboard-detail-area">
-              <div className="insight-card">
-                <span className="insight-icon">
-                  <Icon name="analysis" size={18} />
-                </span>
-                <div>
-                  <small>自动摘要</small>
-                  <strong>{leader && dimensionField ? `${String(leader[dimensionField])}贡献最高` : "等待查询结果"}</strong>
-                  <p>
-                    {leader && revenueField && dimensionField
-                      ? `当前分组中，${String(leader[dimensionField])}的${preview.view.chart_spec.labels[revenueField]}为 ${formatCell(leader[revenueField])}。`
-                      : "运行数据后显示自动摘要。"}
-                  </p>
-                </div>
-              </div>
-              <div className="dashboard-meta-list">
-                <div><span>指标版本</span><strong>{preview.result.metric_versions[0]?.citation ?? "—"}</strong></div>
-                <div><span>数据快照</span><strong>{preview.result.source_snapshot ?? "—"}</strong></div>
-                <div><span>执行耗时</span><strong>{preview.result.execution_time_ms} ms</strong></div>
-                <div><span>看板版本</span><strong>v{preview.dashboard.version}</strong></div>
-              </div>
-              <Link className="text-link" href="/data">
-                查看我的数据
-                <Icon name="arrow" size={15} />
-              </Link>
+            <div className="custom-board-grid dashboard-board-grid">
+              {detail.widgets.map((item) => {
+                const result = results[item.widget.view_id];
+                return (
+                  <article
+                    className={`custom-widget-card${item.allowed ? "" : " locked"}`}
+                    key={`${detail.dashboard.dashboard_id}-${item.widget.view_id}`}
+                    style={{ gridColumn: `span ${Math.max(4, item.widget.width)}` }}
+                  >
+                    {item.allowed && item.chart_spec && result ? (
+                      <>
+                        <div className="custom-widget-heading">
+                          <div>
+                            <strong>{item.view_name || item.widget.title}</strong>
+                            <small>
+                              {result.rows.length} 行 · {result.execution_time_ms} ms
+                            </small>
+                          </div>
+                          <span className="live-badge"><i />已锁定查询</span>
+                        </div>
+                        <ChartRenderer
+                          chart={item.chart_spec}
+                          compact
+                          rows={result.rows}
+                        />
+                        <details className="custom-widget-data">
+                          <summary>
+                            查看全部 {result.rows.length} 行数据
+                          </summary>
+                          <DataTable
+                            columns={result.columns}
+                            compact
+                            rows={result.rows}
+                            totalRows={result.total_rows}
+                            truncated={result.truncated}
+                          />
+                        </details>
+                      </>
+                    ) : (
+                      <div className="locked-widget">
+                        <span><Icon name="catalog" size={22} /></span>
+                        <strong>此组件包含未授权的数据资产</strong>
+                        <p>
+                          需要申请 {item.denied_resources.length || 1} 项指标或维度权限后才能查看。
+                        </p>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
             </div>
-          </div>
+            <div className="settings-form-footer">
+              <span>打开看板不会重新调用 LLM。组件使用保存的查询定义和图表配置直接执行。</span>
+            </div>
+          </>
         ) : (
           <div className="dashboard-empty">
             <Icon name="dashboard" size={28} />
-            <strong>暂无已发布看板</strong>
-            <span>进入分析工作台创建查询并保存视图。</span>
+            <strong>
+              {availableDashboards.length ? "当前未选择看板" : "暂无可见看板"}
+            </strong>
+            <span>
+              {availableDashboards.length
+                ? "打开数据大盘设置，选择需要在这里展示的看板。"
+                : "进入定制看板创建并发布一个看板。"}
+            </span>
           </div>
         )}
       </section>
 
-      <section className="application-row">
-        <div className="surface-card products-card">
+      <section className="surface-card robots-card">
           <div className="card-heading compact-heading">
             <div>
-              <span className="section-kicker">DATA PRODUCTS</span>
-              <h2>数据产品</h2>
+              <span className="section-kicker">DIGITAL AGENTS</span>
+              <h2>数字 Agent</h2>
             </div>
-            <span className="count-badge">{products.length} 个</span>
-          </div>
-          <div className="product-list">
-            {products.map((product) => (
-              <article key={product.product_id}>
-                <span className="product-icon">
-                  <Icon name="product" size={19} />
-                </span>
-                <div>
-                  <strong>{product.definition.name}</strong>
-                  <p>{product.definition.description}</p>
-                  <small>{product.definition.domain} · {product.definition.resources.length} 项资产 · v{product.version}</small>
-                </div>
-                <span className="published-badge">已发布</span>
-              </article>
-            ))}
-          </div>
-        </div>
-
-        <div className="surface-card robots-card">
-          <div className="card-heading compact-heading">
-            <div>
-              <span className="section-kicker">DIGITAL ROBOTS</span>
-              <h2>数字机器人</h2>
+            <div className="agent-heading-actions">
+              <span className="count-badge">{robots.length} 个</span>
+              <Link className="button button-primary" href="/analysis">
+                <Icon name="analysis" size={16} />
+                打开数据 Agent
+              </Link>
             </div>
-            <span className="count-badge">{robots.length} 个</span>
           </div>
           <div className="robot-grid">
             {robots.map((robot) => (
@@ -290,72 +428,20 @@ export default function DashboardsPage() {
               </article>
             ))}
           </div>
-        </div>
-      </section>
-
-      <section className="report-and-robot-preview">
-        <div className="surface-card report-browser">
-          <div className="card-heading compact-heading">
-            <div>
-              <span className="section-kicker">ANALYSIS REPORTS</span>
-              <h2>分析报告</h2>
+          {!robots.length ? (
+            <div className="dashboard-empty compact-dashboard-empty">
+              <Icon name="robot" size={24} />
+              <strong>当前未展示数字 Agent</strong>
+              <span>可在数据大盘设置中选择需要展示的 Agent。</span>
             </div>
-            <span className="count-badge">{reports.length} 份</span>
-          </div>
-          {reports.length ? (
-            <div className="report-list">
-              {reports.map((report) => (
-                <button
-                  className={selectedReport?.report_id === report.report_id ? "active" : ""}
-                  key={report.report_id}
-                  onClick={() => void openReport(report)}
-                  type="button"
-                >
-                  <span><Icon name="report" size={17} /></span>
-                  <div>
-                    <strong>{report.title}</strong>
-                    <small>{report.sections.length} 个章节 · {formatDate(report.created_at)}</small>
-                  </div>
-                  <Icon name="arrow" size={15} />
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="muted-copy">在分析工作台输入“生成上周净收入简报”。</p>
-          )}
-        </div>
-
-        <div className="surface-card report-detail">
-          {selectedReport ? (
-            <>
-              <div className="report-detail-heading">
-                <span className="report-symbol"><Icon name="report" size={22} /></span>
-                <div>
-                  <small>REPORT</small>
-                  <h2>{selectedReport.title}</h2>
-                  <p>{selectedReport.description}</p>
-                </div>
-              </div>
-              <div className="report-sections">
-                {selectedReport.sections.map((section) => (
-                  <article key={section.heading}>
-                    <strong>{section.heading}</strong>
-                    <p>{section.content}</p>
-                  </article>
-                ))}
-              </div>
-            </>
-          ) : (
-            <div className="preview-placeholder"><Icon name="report" size={28} /><strong>暂无报告</strong></div>
-          )}
-        </div>
+          ) : null}
       </section>
 
       {robotPreview ? (
         <section className="surface-card robot-result-panel">
           <div className="card-heading compact-heading">
             <div>
-              <span className="section-kicker">ROBOT RUN</span>
+              <span className="section-kicker">AGENT RUN</span>
               <h2>{robotPreview.robot.definition.name}</h2>
             </div>
             <span className={`run-status ${robotPreview.run.status}`}>
@@ -370,13 +456,77 @@ export default function DashboardsPage() {
   );
 }
 
+function selectDisplayedItems(
+  dashboards: CustomDashboardSummary[],
+  robots: Robot[],
+  settings: PersonalDashboardSettings,
+) {
+  if (!settings.configured) return { dashboards, robots };
+  return {
+    dashboards: dashboards.filter((item) =>
+      settings.dashboard_ids.includes(item.dashboard_id),
+    ),
+    robots: robots.filter((item) => settings.robot_ids.includes(item.robot_id)),
+  };
+}
+
+function toggleId(ids: string[], id: string) {
+  return ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id];
+}
+
+function SelectionGroup({
+  emptyText,
+  items,
+  onToggle,
+  selectedIds,
+  title,
+}: {
+  emptyText: string;
+  items: Array<{ id: string; label: string; meta: string }>;
+  onToggle: (id: string) => void;
+  selectedIds: string[];
+  title: string;
+}) {
+  return (
+    <div className="personal-dashboard-selection-group">
+      <div className="section-mini-heading">
+        <span>{title}</span>
+        <small>{selectedIds.length} 项</small>
+      </div>
+      <div className="personal-dashboard-option-list">
+        {items.map((item) => {
+          const selected = selectedIds.includes(item.id);
+          return (
+            <button
+              aria-pressed={selected}
+              className={selected ? "selected" : ""}
+              key={item.id}
+              onClick={() => onToggle(item.id)}
+              type="button"
+            >
+              <span className="personal-dashboard-checkbox">
+                {selected ? <Icon name="check" size={13} /> : null}
+              </span>
+              <span>
+                <strong>{item.label}</strong>
+                <small>{item.meta}</small>
+              </span>
+            </button>
+          );
+        })}
+        {!items.length ? <p>{emptyText}</p> : null}
+      </div>
+    </div>
+  );
+}
+
 function DashboardStat({
   icon,
   label,
   value,
   detail,
 }: {
-  icon: "dashboard" | "robot";
+  icon: "dashboard" | "robot" | "chart" | "analysis";
   label: string;
   value: number;
   detail: string;
@@ -457,6 +607,3 @@ function capabilityLabel(capability: Robot["definition"]["capability"]) {
   return labels[capability];
 }
 
-function formatDate(value: string): string {
-  return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}

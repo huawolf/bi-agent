@@ -1,4 +1,4 @@
-"""OpenAI-compatible structured planner with deterministic fallback."""
+"""OpenAI-compatible structured planner."""
 
 import json
 from collections.abc import Callable
@@ -12,13 +12,11 @@ from bi_contracts import BiAgentError, ComparisonRequest, QuerySpec
 from bi_semantic import SemanticCatalog
 from pydantic import ValidationError
 
-from bi_agent.planner import DeterministicQuestionPlanner
-
 CompletionTransport = Callable[[str, dict[str, Any], dict[str, str]], dict[str, Any]]
 
 
 class OpenAICompatiblePlanner:
-    """Ask an LLM for structured contracts and fall back to the local planner."""
+    """Ask an LLM for validated structured planning contracts."""
 
     def __init__(
         self,
@@ -28,7 +26,6 @@ class OpenAICompatiblePlanner:
         model: str,
         api_key: str | None = None,
         timeout_seconds: float = 30.0,
-        fallback: DeterministicQuestionPlanner | None = None,
         transport: CompletionTransport | None = None,
     ) -> None:
         self._catalog = semantic_catalog
@@ -36,7 +33,6 @@ class OpenAICompatiblePlanner:
         self._model = model
         self._api_key = api_key
         self._timeout_seconds = timeout_seconds
-        self._fallback = fallback or DeterministicQuestionPlanner()
         self._transport = transport or self._urllib_transport
 
     def plan(self, question: str) -> QuerySpec:
@@ -57,8 +53,12 @@ class OpenAICompatiblePlanner:
             ValueError,
             ValidationError,
             BiAgentError,
-        ):
-            return self._fallback.plan(question)
+        ) as exc:
+            raise BiAgentError(
+                "llm_planning_failed",
+                "模型规划失败，请检查 LLM 配置后重试。",
+                status_code=502,
+            ) from exc
 
     def revise(self, question: str, base: QuerySpec) -> QuerySpec:
         try:
@@ -81,8 +81,12 @@ class OpenAICompatiblePlanner:
             ValueError,
             ValidationError,
             BiAgentError,
-        ):
-            return self._fallback.revise(question, base)
+        ) as exc:
+            raise BiAgentError(
+                "llm_planning_failed",
+                "模型规划失败，请检查 LLM 配置后重试。",
+                status_code=502,
+            ) from exc
 
     def plan_comparison(self, question: str) -> ComparisonRequest:
         try:
@@ -110,8 +114,12 @@ class OpenAICompatiblePlanner:
             ValueError,
             ValidationError,
             BiAgentError,
-        ):
-            return self._fallback.plan_comparison(question)
+        ) as exc:
+            raise BiAgentError(
+                "llm_planning_failed",
+                "模型规划失败，请检查 LLM 配置后重试。",
+                status_code=502,
+            ) from exc
 
     def _request_contract(
         self,

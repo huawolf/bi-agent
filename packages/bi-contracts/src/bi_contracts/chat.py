@@ -101,6 +101,11 @@ class ChatRequest(BaseModel):
     workspace_name: str | None = Field(default=None, max_length=256)
 
 
+class ChatAvailability(BaseModel):
+    available: bool
+    message: str
+
+
 class ChatTurn(BaseModel):
     turn_id: str
     conversation_id: str

@@ -9,6 +9,15 @@ export type Principal = {
   roles: string[];
 };
 
+export type UserAccount = {
+  user_id: string;
+  tenant_id: string;
+  display_name: string;
+  roles: string[];
+  enabled: boolean;
+  created_at: string;
+};
+
 export type AuthSession = {
   access_token: string;
   token_type: "bearer";
@@ -218,6 +227,11 @@ export type ChatTurn = {
   created_at: string;
 };
 
+export type ChatAvailability = {
+  available: boolean;
+  message: string;
+};
+
 export type ChatStreamEvent = {
   event:
     | "turn.started"
@@ -401,6 +415,7 @@ export type DashboardDraft = {
 export type AccessRequirement = {
   resource_type: "semantic_model" | "metric" | "dimension";
   resource_id: string;
+  parent_model_id?: string | null;
   capability: "discover" | "use" | "manage";
 };
 
@@ -434,12 +449,26 @@ export type CustomDashboardDetail = {
   can_edit: boolean;
 };
 
+export type PersonalDashboardSettings = {
+  dashboard_ids: string[];
+  robot_ids: string[];
+  configured: boolean;
+  updated_at?: string | null;
+};
+
 export type AccessGroup = {
   group_id: string;
   tenant_id: string;
   name: string;
   description: string;
   created_at: string;
+};
+
+export type AccessGroupMember = {
+  group_id: string;
+  user_id: string;
+  tenant_id: string;
+  added_at: string;
 };
 
 export type DataAccessGrant = {
@@ -449,8 +478,10 @@ export type DataAccessGrant = {
   subject_id: string;
   resource_type: "semantic_model" | "metric" | "dimension";
   resource_id: string;
+  parent_model_id?: string | null;
   capability: "discover" | "use" | "manage";
   effect: "allow" | "deny";
+  inherit_children: boolean;
   expires_at?: string | null;
   enabled: boolean;
   created_at: string;

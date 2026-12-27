@@ -251,7 +251,7 @@ export default function MetricsPage() {
                 <Icon name="check" size={17} />
                 <div>
                   <strong>口径已固定</strong>
-                  <p>所有分析、图表、报告和机器人都会引用该发布版本，历史结果可追溯。</p>
+                  <p>所有分析、图表、报告和数字 Agent 都会引用该发布版本，历史结果可追溯。</p>
                 </div>
               </div>
             </>

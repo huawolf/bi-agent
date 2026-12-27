@@ -1,10 +1,11 @@
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bi_agent import DeterministicQuestionPlanner, OpenAICompatiblePlanner
+import pytest
+from bi_agent import OpenAICompatiblePlanner
 from bi_contracts import (
+    BiAgentError,
     DataType,
     DimensionDefinition,
     MetricAggregation,
@@ -155,7 +156,7 @@ def test_openai_compatible_planner_parses_query_revision_and_comparison(
     )
 
 
-def test_openai_compatible_planner_falls_back_on_unknown_metric(
+def test_openai_compatible_planner_rejects_unknown_metric(
     tmp_path: Path,
 ) -> None:
     def transport(
@@ -165,20 +166,15 @@ def test_openai_compatible_planner_falls_back_on_unknown_metric(
     ) -> dict[str, Any]:
         return _completion(_query_payload(metric_id="invented_metric"))
 
-    fallback = DeterministicQuestionPlanner(
-        clock=lambda: datetime(2026, 12, 25, tzinfo=timezone.utc).date()
-    )
     planner = OpenAICompatiblePlanner(
         semantic_catalog=_catalog(tmp_path),
         base_url="http://model.local/v1",
         model="bi-planner",
         transport=transport,
-        fallback=fallback,
     )
 
-    spec = planner.plan("按渠道查看上周净收入")
+    with pytest.raises(BiAgentError) as error:
+        planner.plan("按渠道查看上周净收入")
 
-    assert spec.metrics[0].metric_id == "net_revenue"
-    assert spec.filters == []
-    assert spec.time_range is not None
-    assert spec.time_range.start.isoformat() == "2026-12-14T00:00:00+08:00"
+    assert error.value.code == "llm_planning_failed"
+    assert error.value.status_code == 502

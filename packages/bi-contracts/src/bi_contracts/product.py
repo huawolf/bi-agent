@@ -123,6 +123,20 @@ class CustomDashboardDetail(BaseModel):
     can_edit: bool = False
 
 
+class PersonalDashboardSettings(BaseModel):
+    dashboard_ids: list[str] = Field(default_factory=list)
+    robot_ids: list[str] = Field(default_factory=list)
+    configured: bool = False
+    updated_at: datetime | None = None
+
+
+class PersonalDashboardSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dashboard_ids: list[str] = Field(default_factory=list, max_length=100)
+    robot_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
 class DataProductStatus(str, Enum):
     DRAFT = "draft"
     PUBLISHED = "published"

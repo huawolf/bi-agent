@@ -11,6 +11,7 @@ from bi_contracts import (
     ArtifactRefBlock,
     BiAgentError,
     ChartBlock,
+    ChatAvailability,
     ChatMode,
     ChatRequest,
     ChatStreamEvent,
@@ -40,7 +41,7 @@ from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, Text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from bi_agent.planner import DeterministicQuestionPlanner, QuestionPlanner
+from bi_agent.planner import QuestionPlanner
 
 metadata = MetaData()
 
@@ -66,24 +67,34 @@ class ChatService:
         semantic_catalog: SemanticCatalog,
         query_service: QueryService,
         saved_views: SavedViewService,
-        planner: QuestionPlanner | None = None,
+        planner: QuestionPlanner,
         chart_builder: ChartBuilder | None = None,
         knowledge_service: KnowledgeService | None = None,
         analysis_service: AnalysisService | None = None,
         report_service: ReportService | None = None,
         on_view_saved: Callable[[SavedView], None] | None = None,
+        availability_provider: Callable[[], ChatAvailability] | None = None,
     ) -> None:
         self._semantic_catalog = semantic_catalog
         self._query_service = query_service
         self._saved_views = saved_views
-        self._planner = planner or DeterministicQuestionPlanner()
+        self._planner = planner
         self._chart_builder = chart_builder or ChartBuilder()
         self._knowledge_service = knowledge_service
         self._analysis_service = analysis_service
         self._report_service = report_service
         self._on_view_saved = on_view_saved
+        self._availability_provider = availability_provider
         metadata.create_all(engine)
         self._engine = engine
+
+    def get_availability(self) -> ChatAvailability:
+        if self._availability_provider is None:
+            return ChatAvailability(
+                available=True,
+                message="分析服务已就绪。",
+            )
+        return self._availability_provider()
 
     def execute(
         self,
@@ -309,10 +320,27 @@ class ChatService:
         ]
         saved_view: SavedView | None = None
         if request.save_to_workspace:
+            versions = {
+                item.metric_id: item.version for item in result.metric_versions
+            }
+            pinned_query_spec = query_spec.model_copy(
+                update={
+                    "metrics": [
+                        metric.model_copy(
+                            update={
+                                "version": versions.get(
+                                    metric.metric_id, metric.version
+                                )
+                            }
+                        )
+                        for metric in query_spec.metrics
+                    ]
+                }
+            )
             saved_view = self._saved_views.save(
                 SaveViewRequest(
                     name=request.workspace_name or chart.title,
-                    query_spec=query_spec,
+                    query_spec=pinned_query_spec,
                     chart_spec=chart,
                     query_run_id=result.query_run_id,
                 ),

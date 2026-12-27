@@ -1,7 +1,9 @@
 import type {
   AccessGroup,
+  AccessGroupMember,
   AuthSession,
   CatalogSnapshot,
+  ChatAvailability,
   ChatStreamEvent,
   CustomDashboardDetail,
   CustomDashboardSummary,
@@ -15,6 +17,7 @@ import type {
   LineageGraph,
   LlmSettings,
   MetricVersion,
+  PersonalDashboardSettings,
   Principal,
   QuerySpec,
   ReportDocument,
@@ -23,6 +26,7 @@ import type {
   RobotRun,
   SavedView,
   SemanticModelVersion,
+  UserAccount,
 } from "./types";
 
 export const API_BASE =
@@ -57,7 +61,9 @@ async function jsonRequest<T>(path: string, init?: RequestInit): Promise<T> {
       | null;
     throw new Error(payload?.error?.message ?? `请求失败（${response.status}）`);
   }
-  return (await response.json()) as T;
+  if (response.status === 204) return undefined as T;
+  const body = await response.text();
+  return body ? (JSON.parse(body) as T) : (undefined as T);
 }
 
 export function login(payload: {
@@ -193,6 +199,22 @@ export function getCustomDashboard(
   );
 }
 
+export function getPersonalDashboardSettings(): Promise<PersonalDashboardSettings> {
+  return jsonRequest<PersonalDashboardSettings>(
+    "/api/v1/personal-dashboard/settings",
+  );
+}
+
+export function updatePersonalDashboardSettings(payload: {
+  dashboard_ids: string[];
+  robot_ids: string[];
+}): Promise<PersonalDashboardSettings> {
+  return jsonRequest<PersonalDashboardSettings>(
+    "/api/v1/personal-dashboard/settings",
+    { method: "PUT", body: JSON.stringify(payload) },
+  );
+}
+
 export function createDashboard(payload: {
   name: string;
   description?: string;
@@ -264,6 +286,14 @@ export function createAccessGroup(payload: {
   });
 }
 
+export function getAccessGroupMembers(
+  groupId: string,
+): Promise<AccessGroupMember[]> {
+  return jsonRequest<AccessGroupMember[]>(
+    `/api/v1/governance/groups/${groupId}/members`,
+  );
+}
+
 export function addAccessGroupMember(
   groupId: string,
   userId: string,
@@ -283,8 +313,10 @@ export function createAccessGrant(payload: {
   subject_id: string;
   resource_type: "semantic_model" | "metric" | "dimension";
   resource_id: string;
+  parent_model_id?: string | null;
   capability: "discover" | "use" | "manage";
   effect: "allow" | "deny";
+  inherit_children?: boolean;
   expires_at?: string | null;
 }): Promise<DataAccessGrant> {
   return jsonRequest<DataAccessGrant>("/api/v1/governance/access-grants", {
@@ -293,8 +325,19 @@ export function createAccessGrant(payload: {
   });
 }
 
+export function revokeAccessGrant(grantId: string): Promise<void> {
+  return jsonRequest<void>(
+    `/api/v1/governance/access-grants/${grantId}`,
+    { method: "DELETE" },
+  );
+}
+
 export function getMyAccess(): Promise<EffectiveAccessSummary> {
   return jsonRequest<EffectiveAccessSummary>("/api/v1/governance/me");
+}
+
+export function getUsers(): Promise<UserAccount[]> {
+  return jsonRequest<UserAccount[]>("/api/v1/admin/users");
 }
 
 export function getLlmSettings(): Promise<LlmSettings> {
@@ -319,8 +362,9 @@ export function getProducts(): Promise<DataProductVersion[]> {
   return jsonRequest<DataProductVersion[]>("/api/v1/products");
 }
 
-export function getRobots(): Promise<Robot[]> {
-  return jsonRequest<Robot[]>("/api/v1/robots");
+export function getRobots(available = false): Promise<Robot[]> {
+  const suffix = available ? "?available=true" : "";
+  return jsonRequest<Robot[]>(`/api/v1/robots${suffix}`);
 }
 
 export function getReports(): Promise<ReportDocument[]> {
@@ -363,6 +407,10 @@ export function saveView(payload: {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function getChatAvailability(): Promise<ChatAvailability> {
+  return jsonRequest<ChatAvailability>("/api/v1/chat/availability");
 }
 
 export async function streamChat(

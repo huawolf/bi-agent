@@ -36,6 +36,9 @@ def test_catalog_snapshot_is_available(client: TestClient) -> None:
     assert {
         "sales_fact",
         "fact_order",
+        "fact_marketing",
+        "fact_delivery",
+        "fact_supply",
         "dim_customer",
         "dim_sku",
         "dim_warehouse",
@@ -98,6 +101,7 @@ def test_chat_stream_produces_table_chart_and_saved_workspace_view(
     assert views.status_code == 200
     saved = SavedView.model_validate(views.json()[0])
     assert saved.name == "净收入（按销售渠道）"
+    assert saved.query_spec.metrics[0].version == 1
     assert saved.metric_versions[0].citation == "metric::net_revenue@v1"
 
 
@@ -127,6 +131,7 @@ def test_workspace_endpoint_saves_chat_result_selected_in_portal(
     assert save_response.status_code == 200
     saved = SavedView.model_validate(save_response.json())
     assert saved.query_spec.metrics[0].metric_id == "net_revenue"
+    assert saved.query_spec.metrics[0].version == 1
     assert saved.chart_spec.chart_type.value == "bar"
     assert saved.metric_versions[0].citation == "metric::net_revenue@v1"
 

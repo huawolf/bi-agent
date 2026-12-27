@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 
 import duckdb
@@ -41,7 +42,7 @@ def test_health_and_demo_catalog(client: TestClient) -> None:
     response = client.get("/api/v1/metrics")
     assert response.status_code == 200
     metric_ids = {item["metric_id"] for item in response.json()}
-    assert len(metric_ids) == 37
+    assert len(metric_ids) == 92
     assert {
         "net_revenue",
         "order_count",
@@ -56,6 +57,21 @@ def test_health_and_demo_catalog(client: TestClient) -> None:
         "repeat_purchase_rate",
         "quality_complaint_rate",
     } <= metric_ids
+
+
+def test_chat_workspace_requires_configured_llm(client: TestClient) -> None:
+    availability = client.get("/api/v1/chat/availability")
+    assert availability.status_code == 200
+    assert availability.json()["available"] is False
+
+    response = client.post(
+        "/api/v1/chat/turns",
+        json={"message": "按渠道查看上周净收入"},
+        headers={"X-User-Id": "analyst@example.com"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "llm_not_configured"
 
 
 def test_semantic_query_returns_governed_result_and_audit(client: TestClient) -> None:
@@ -126,7 +142,9 @@ def test_demo_dataset_covers_common_commerce_dimensions(client: TestClient) -> N
         "乳品烘焙",
         "酒水饮料",
         "粮油调味",
+        "熟食凉菜",
         "日用百货",
+        "母婴宠物",
     }
 
 
@@ -156,7 +174,7 @@ def test_o2o_derived_metrics_execute_together(client: TestClient) -> None:
 
     assert response.status_code == 200
     result = ResultSet.model_validate(response.json())
-    assert len(result.rows) == 8
+    assert len(result.rows) == 10
     assert {item.metric_id for item in result.metric_versions} == {
         "gross_margin_rate",
         "on_time_rate",
@@ -173,12 +191,79 @@ def test_o2o_derived_metrics_execute_together(client: TestClient) -> None:
             assert 0 <= _number(row[metric_id]) <= 100
 
 
+def test_marketing_logistics_and_supply_models_answer_domain_questions(
+    client: TestClient,
+) -> None:
+    models = client.get("/api/v1/semantic/models")
+    assert models.status_code == 200
+    assert {item["definition"]["model_id"] for item in models.json()} == {
+        "commerce",
+        "marketing",
+        "logistics",
+        "supply_chain",
+    }
+
+    cases = [
+        (
+            "marketing",
+            [
+                "visitor_count",
+                "page_view_count",
+                "marketing_order_count",
+                "marketing_average_order_value",
+                "marketing_gmv",
+            ],
+            "campaign_type",
+        ),
+        (
+            "logistics",
+            [
+                "active_warehouse_count",
+                "active_rider_count",
+                "average_fulfillment_minutes",
+                "logistics_on_time_rate",
+            ],
+            "city",
+        ),
+        (
+            "supply_chain",
+            [
+                "active_sku_count",
+                "active_supplier_count",
+                "average_purchase_price",
+                "average_sale_price",
+                "gross_markup_rate",
+                "waste_rate",
+                "stockout_rate",
+            ],
+            "product_category",
+        ),
+    ]
+    for model_id, metric_ids, dimension in cases:
+        response = client.post(
+            "/api/v1/semantic/query",
+            json={
+                "model_ids": [{"model_id": model_id}],
+                "metrics": [{"metric_id": item} for item in metric_ids],
+                "dimensions": [{"name": dimension}],
+                "filters": [],
+                "order_by": [],
+                "limit": 20,
+            },
+            headers={"X-User-Id": "analyst@example.com"},
+        )
+        assert response.status_code == 200
+        result = ResultSet.model_validate(response.json())
+        assert result.rows
+        assert {item.metric_id for item in result.metric_versions} == set(metric_ids)
+
+
 def test_demo_dataset_has_multi_week_commerce_coverage() -> None:
     rows = demo_sales_rows()
     columns = {name: index for index, name in enumerate(DEMO_COLUMN_NAMES)}
 
-    assert len(rows) == 8210
-    assert len({row[columns["order_id"]] for row in rows}) == 3036
+    assert len(rows) == 23639
+    assert len({row[columns["order_id"]] for row in rows}) == 8714
     assert {row[columns["channel"]] for row in rows} == {
         "线上",
         "门店",
@@ -205,10 +290,10 @@ def test_demo_dataset_has_multi_week_commerce_coverage() -> None:
         "shortage",
         "cancelled",
     }
-    assert len({row[columns["product_category"]] for row in rows}) == 8
-    assert len({row[columns["subcategory"]] for row in rows}) == 24
-    assert len({row[columns["sku_id"]] for row in rows}) == 72
-    assert len({row[columns["warehouse_name"]] for row in rows}) == 28
+    assert len({row[columns["product_category"]] for row in rows}) == 10
+    assert len({row[columns["subcategory"]] for row in rows}) == 40
+    assert len({row[columns["sku_id"]] for row in rows}) == 120
+    assert len({row[columns["warehouse_name"]] for row in rows}) == 63
     assert {row[columns["customer_segment"]] for row in rows} == {
         "新客",
         "普通会员",
@@ -253,20 +338,32 @@ def test_demo_database_rebuilds_legacy_sales_schema(tmp_path: Path) -> None:
             UNION ALL SELECT 'dim_customer', COUNT(*) FROM dim_customer
             UNION ALL SELECT 'dim_sku', COUNT(*) FROM dim_sku
             UNION ALL SELECT 'dim_warehouse', COUNT(*) FROM dim_warehouse
+            UNION ALL SELECT 'fact_marketing', COUNT(*) FROM fact_marketing
+            UNION ALL SELECT 'fact_delivery', COUNT(*) FROM fact_delivery
+            UNION ALL SELECT 'fact_supply', COUNT(*) FROM fact_supply
             """
         ).fetchall()
         supporting_counts = {str(row[0]): int(row[1]) for row in supporting_rows}
-    assert row_count == (8210,)
+        latest_supply_row = connection.execute(
+            "SELECT MAX(snapshot_date) FROM fact_supply"
+        ).fetchone()
+        assert latest_supply_row is not None
+        latest_supply_snapshot = latest_supply_row[0]
+    assert row_count == (23639,)
     assert "product_category" in {row[0] for row in columns}
     assert "customer_segment" in {row[0] for row in columns}
     assert "fulfillment_status" in {row[0] for row in columns}
     assert "campaign_type" in {row[0] for row in columns}
     assert supporting_counts == {
-        "fact_order": 3036,
-        "dim_customer": 705,
-        "dim_sku": 72,
-        "dim_warehouse": 28,
+        "fact_order": 8714,
+        "dim_customer": 3000,
+        "dim_sku": 120,
+        "dim_warehouse": 63,
+        "fact_marketing": 13288,
+        "fact_delivery": 8714,
+        "fact_supply": 29484,
     }
+    assert latest_supply_snapshot == date(2026, 12, 20)
 
 
 def test_model_version_endpoint_returns_immutable_definition(

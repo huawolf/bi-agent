@@ -109,7 +109,7 @@ export function ResultCanvas({
               type="button"
             >
               <Icon name={turn.saved_view ? "check" : "data"} size={15} />
-              {turn.saved_view ? "已保存到我的数据" : action.label}
+              {turn.saved_view ? "已保存分析结果" : "保存分析"}
             </button>
           ))}
           {turn.saved_view ? (

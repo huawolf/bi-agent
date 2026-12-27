@@ -17,7 +17,7 @@ import type {
   SavedView,
 } from "@/lib/types";
 
-import { ChartRenderer } from "@/components/chart-renderer";
+import { ChartRenderer, DataTable } from "@/components/chart-renderer";
 import { Icon } from "@/components/icons";
 import { InlineError, PageHeader, PageLoading } from "@/components/page-header";
 
@@ -56,9 +56,10 @@ export default function CustomDashboardsPage() {
           getCustomDashboards(),
           getSavedViews(),
         ]);
-        setDashboards(items);
+        const editableItems = items.filter((item) => item.can_edit);
+        setDashboards(editableItems);
         setViews(savedViews);
-        if (items[0]) await openDashboard(items[0].dashboard_id);
+        if (editableItems[0]) await openDashboard(editableItems[0].dashboard_id);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "定制看板加载失败");
       } finally {
@@ -81,7 +82,9 @@ export default function CustomDashboardsPage() {
   );
 
   async function refreshList() {
-    setDashboards(await getCustomDashboards());
+    setDashboards(
+      (await getCustomDashboards()).filter((item) => item.can_edit),
+    );
   }
 
   async function openDashboard(dashboardId: string) {
@@ -161,7 +164,7 @@ export default function CustomDashboardsPage() {
     }
   }
 
-  if (loading) return <PageLoading label="正在读取有权限的定制看板..." />;
+  if (loading) return <PageLoading label="正在读取可管理的已发布看板..." />;
 
   return (
     <div className="page-stack custom-dashboard-page">
@@ -176,8 +179,8 @@ export default function CustomDashboardsPage() {
             {creatorOpen ? "收起创建区" : "发布定制看板"}
           </button>
         }
-        description="每个用户都可以发布自己的看板，系统会按当前用户的指标和维度权限决定每个组件是否可查看。"
-        eyebrow="CUSTOM DASHBOARDS"
+        description="创建和管理当前账号有权管理的已发布看板。能否进入每个人的数据大盘，由本人通过大盘设置决定。"
+        eyebrow="DASHBOARD BUILDER"
         title="定制看板"
       />
       {error ? <InlineError message={error} /> : null}
@@ -264,8 +267,8 @@ export default function CustomDashboardsPage() {
         <aside className="asset-browser-card custom-dashboard-list">
           <div className="card-heading compact-heading">
             <div>
-              <span className="section-kicker">ACCESSIBLE TO YOU</span>
-              <h2>我有权限的看板</h2>
+              <span className="section-kicker">PUBLISHED VERSIONS</span>
+              <h2>已发布看板</h2>
             </div>
             <span className="count-badge">{dashboards.length} 个</span>
           </div>
@@ -284,7 +287,7 @@ export default function CustomDashboardsPage() {
                 <span>
                   <strong>{dashboard.name}</strong>
                   <small>{dashboard.folder} · {dashboard.owner || "未知发布人"}</small>
-                  <em>{dashboard.accessible_widget_count}/{dashboard.total_widget_count} 个组件可用</em>
+                  <em>V{dashboard.version} · 已发布 · {dashboard.accessible_widget_count}/{dashboard.total_widget_count} 个组件可用</em>
                 </span>
                 <Icon name="arrow" size={15} />
               </button>
@@ -292,8 +295,8 @@ export default function CustomDashboardsPage() {
             {!dashboards.length ? (
               <div className="compact-empty">
                 <span><Icon name="dashboard" size={22} /></span>
-                <strong>还没有可查看的定制看板</strong>
-                <p>发布自己的看板，或让同事共享一个包含你有权限指标的分析。</p>
+                <strong>还没有发布看板</strong>
+                <p>在这里组合保存的分析，或在数据 Agent 中直接发布一次分析看板。</p>
               </div>
             ) : null}
           </div>
@@ -333,7 +336,23 @@ export default function CustomDashboardsPage() {
                           </div>
                           <span className="live-badge"><i />实时</span>
                         </div>
-                        <ChartRenderer chart={widget.chart_spec} rows={results[widget.widget.view_id].rows} />
+                        <ChartRenderer
+                          chart={widget.chart_spec}
+                          compact
+                          rows={results[widget.widget.view_id].rows}
+                        />
+                        <details className="custom-widget-data">
+                          <summary>
+                            查看全部 {results[widget.widget.view_id].rows.length} 行数据
+                          </summary>
+                          <DataTable
+                            columns={results[widget.widget.view_id].columns}
+                            compact
+                            rows={results[widget.widget.view_id].rows}
+                            totalRows={results[widget.widget.view_id].total_rows}
+                            truncated={results[widget.widget.view_id].truncated}
+                          />
+                        </details>
                       </>
                     ) : (
                       <div className="locked-widget">

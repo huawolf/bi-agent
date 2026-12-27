@@ -57,6 +57,32 @@ def test_planner_supports_o2o_metrics_and_fulfillment_dimensions() -> None:
     ]
 
 
+def test_planner_routes_metrics_to_marketing_logistics_and_supply_models() -> None:
+    marketing = _planner().plan("按活动类型查看上周总GMV")
+    logistics = _planner().plan("按城市查看上周骑手数")
+    supply = _planner().plan("按品类查看上周库存周转天数")
+
+    assert marketing.model_ids[0].model_id == "marketing"
+    assert marketing.metrics[0].metric_id == "marketing_gmv"
+    assert marketing.dimensions[0].name == "campaign_type"
+    assert logistics.model_ids[0].model_id == "logistics"
+    assert logistics.metrics[0].metric_id == "active_rider_count"
+    assert logistics.dimensions[0].name == "city"
+    assert supply.model_ids[0].model_id == "supply_chain"
+    assert supply.metrics[0].metric_id == "inventory_turnover_days"
+    assert supply.dimensions[0].name == "product_category"
+
+
+def test_planner_does_not_treat_metric_names_as_dimensions() -> None:
+    city_riders = _planner().plan("按城市查看上周骑手数")
+    warehouse_count = _planner().plan("按城市查看上周前置仓数")
+    category_count = _planner().plan("按商品品类查看上周库存周转天数")
+
+    assert [item.name for item in city_riders.dimensions] == ["city"]
+    assert [item.name for item in warehouse_count.dimensions] == ["city"]
+    assert [item.name for item in category_count.dimensions] == ["product_category"]
+
+
 def test_planner_rejects_unsupported_metric_question() -> None:
     with pytest.raises(BiAgentError) as error:
         _planner().plan("预测下季度利润")

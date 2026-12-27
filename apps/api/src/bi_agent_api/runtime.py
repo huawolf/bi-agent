@@ -1,6 +1,7 @@
 """Composition root for domain services used by API and workers."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from bi_agent import (
     ChatService,
@@ -11,11 +12,18 @@ from bi_agent import (
 from bi_analysis import AnalysisService, ReportService
 from bi_catalog import CatalogService, WarehouseService
 from bi_contracts import (
+    AccessCapability,
+    AccessGrantEffect,
+    AccessGroupCreateRequest,
+    AccessGroupMemberCreateRequest,
+    AccessSubjectType,
     ConflictError,
+    DashboardAudience,
     DashboardCreateRequest,
     DashboardPublishRequest,
     DashboardVisibility,
     DashboardWidget,
+    DataAccessGrantCreateRequest,
     DataProductCreateRequest,
     DataProductDefinition,
     DataProductPublishRequest,
@@ -48,6 +56,7 @@ from bi_visual import (
     ChartBuilder,
     CustomDashboardService,
     DashboardService,
+    PersonalDashboardSettingsService,
     SavedViewService,
 )
 from sqlalchemy import Engine, create_engine
@@ -73,6 +82,7 @@ class Runtime:
     saved_view_service: SavedViewService
     dashboard_service: DashboardService
     custom_dashboard_service: CustomDashboardService
+    personal_dashboard_settings_service: PersonalDashboardSettingsService
     knowledge_service: KnowledgeService
     analysis_service: AnalysisService
     report_service: ReportService
@@ -112,6 +122,7 @@ def build_runtime(
     lineage_service = LineageService(engine)
     saved_view_service = SavedViewService(engine)
     dashboard_service = DashboardService(engine)
+    personal_dashboard_settings_service = PersonalDashboardSettingsService(engine)
     custom_dashboard_service = CustomDashboardService(
         dashboard_service,
         saved_view_service,
@@ -152,13 +163,17 @@ def build_runtime(
             api_key=settings.llm_api_key,
             timeout_seconds=settings.llm_timeout_seconds,
         )
-    chat_planner: QuestionPlanner = planner or ConfiguredQuestionPlanner(
-        semantic_catalog=semantic_catalog,
-        settings_service=platform_settings_service,
-        fallback=demo_planner,
-        bootstrap_connection=bootstrap_connection,
-        tenant_id="platform",
-    )
+    configured_planner: ConfiguredQuestionPlanner | None = None
+    if planner is not None:
+        chat_planner: QuestionPlanner = planner
+    else:
+        configured_planner = ConfiguredQuestionPlanner(
+            semantic_catalog=semantic_catalog,
+            settings_service=platform_settings_service,
+            bootstrap_connection=bootstrap_connection,
+            tenant_id="platform",
+        )
+        chat_planner = configured_planner
     chat_service = ChatService(
         engine=engine,
         semantic_catalog=semantic_catalog,
@@ -170,6 +185,9 @@ def build_runtime(
         analysis_service=analysis_service,
         report_service=report_service,
         on_view_saved=lineage_service.record_saved_view,
+        availability_provider=(
+            configured_planner.availability if configured_planner is not None else None
+        ),
     )
     robot_runtime = RobotRuntime(
         chat_service=chat_service,
@@ -181,6 +199,7 @@ def build_runtime(
     if settings.bootstrap_demo:
         _seed_auth(auth_service, settings.demo_password)
         _seed_governance(governance_service, semantic_catalog)
+        _seed_access_controls(governance_service, semantic_catalog)
         _seed_lineage(
             lineage_service,
             catalog_service,
@@ -194,6 +213,11 @@ def build_runtime(
             dashboard_service=dashboard_service,
             lineage_service=lineage_service,
             chart_builder=chart_builder,
+        )
+        _seed_custom_dashboards(
+            saved_view_service=saved_view_service,
+            dashboard_service=dashboard_service,
+            lineage_service=lineage_service,
         )
         _seed_products_and_robots(
             planner=demo_planner,
@@ -218,6 +242,7 @@ def build_runtime(
         saved_view_service=saved_view_service,
         dashboard_service=dashboard_service,
         custom_dashboard_service=custom_dashboard_service,
+        personal_dashboard_settings_service=personal_dashboard_settings_service,
         knowledge_service=knowledge_service,
         analysis_service=analysis_service,
         report_service=report_service,
@@ -229,15 +254,28 @@ def build_runtime(
 
 
 def _seed_auth(auth_service: AuthService, demo_password: str) -> None:
-    try:
-        auth_service.create_user(
-            user_id="portal@bi-agent.local",
-            password=demo_password,
-            roles=["admin", "analyst"],
-            display_name="分析门户演示管理员",
-        )
-    except ConflictError:
-        return
+    accounts = [
+        (
+            "portal@bi-agent.local",
+            "分析门户演示管理员",
+            ["admin", "analyst"],
+        ),
+        ("ops-east@bi-agent.local", "华东经营运营", ["business_user"]),
+        ("marketing@bi-agent.local", "营销增长分析师", ["business_user"]),
+        ("logistics@bi-agent.local", "履约运营专员", ["business_user"]),
+        ("supply@bi-agent.local", "商品供应链专员", ["business_user"]),
+        ("regional-viewer@bi-agent.local", "区域经营观察员", ["business_user"]),
+    ]
+    for user_id, display_name, roles in accounts:
+        try:
+            auth_service.create_user(
+                user_id=user_id,
+                password=demo_password,
+                roles=roles,
+                display_name=display_name,
+            )
+        except ConflictError:
+            continue
 
 
 def _seed_governance(
@@ -248,18 +286,24 @@ def _seed_governance(
         (policy.resource_type, policy.resource_id, policy.role)
         for policy in service.list_resource_policies()
     }
-    model = semantic_catalog.get_model("commerce")
-    for resource_type, resource_id in [
-        (PolicyResourceType.SEMANTIC_MODEL, "commerce"),
+    models = semantic_catalog.list_models()
+    resources = [
+        *(
+            (PolicyResourceType.SEMANTIC_MODEL, model.definition.model_id)
+            for model in models
+        ),
         *(
             (PolicyResourceType.METRIC, metric.metric_id)
-            for metric in semantic_catalog.list_metrics(model_id="commerce")
+            for metric in semantic_catalog.list_metrics()
         ),
         *(
             (PolicyResourceType.DIMENSION, dimension.resource_id)
+            for model in models
             for dimension in model.definition.dimensions
         ),
-    ]:
+    ]
+    resources = list(dict.fromkeys(resources))
+    for resource_type, resource_id in resources:
         for role in ("admin", "analyst", "operator"):
             if (resource_type, resource_id, role) in existing:
                 continue
@@ -272,6 +316,293 @@ def _seed_governance(
                     effect=PolicyEffect.ALLOW,
                 )
             )
+
+
+def _seed_access_controls(
+    service: GovernanceService,
+    semantic_catalog: SemanticCatalog,
+) -> None:
+    groups = [
+        (
+            "east_operations",
+            "华东经营组",
+            "负责华东日常经营分析，可查看收入、毛利及跨域概况",
+        ),
+        (
+            "marketing_growth",
+            "营销增长组",
+            "负责投放、访客、转化和营销活动分析",
+        ),
+        (
+            "fulfillment_operations",
+            "履约运营组",
+            "负责前置仓、骑手、配送时效与履约成本分析",
+        ),
+        (
+            "supply_chain_operations",
+            "商品供应链组",
+            "负责商品、采购、库存、损耗与补货分析",
+        ),
+        (
+            "regional_viewers",
+            "区域经营观察组",
+            "跨业务域查看有限的核心指标，用于演示最小权限访问",
+        ),
+    ]
+    for group_id, name, description in groups:
+        try:
+            service.create_group(
+                AccessGroupCreateRequest(
+                    group_id=group_id,
+                    name=name,
+                    description=description,
+                ),
+                tenant_id="default",
+            )
+        except ConflictError:
+            continue
+
+    memberships = {
+        "east_operations": [
+            "ops-east@bi-agent.local",
+            "regional-viewer@bi-agent.local",
+        ],
+        "marketing_growth": [
+            "marketing@bi-agent.local",
+            "regional-viewer@bi-agent.local",
+        ],
+        "fulfillment_operations": [
+            "logistics@bi-agent.local",
+            "ops-east@bi-agent.local",
+        ],
+        "supply_chain_operations": ["supply@bi-agent.local", "ops-east@bi-agent.local"],
+        "regional_viewers": ["regional-viewer@bi-agent.local"],
+    }
+    for group_id, user_ids in memberships.items():
+        for user_id in user_ids:
+            service.add_group_member(
+                group_id,
+                AccessGroupMemberCreateRequest(user_id=user_id),
+                tenant_id="default",
+            )
+
+    existing_grants = {
+        (
+            grant.subject_type.value,
+            grant.subject_id,
+            grant.resource_type.value,
+            grant.resource_id,
+            grant.capability.value,
+            grant.effect.value,
+        )
+        for grant in service.list_access_grants(tenant_id="default")
+    }
+
+    def grant(
+        subject_type: AccessSubjectType,
+        subject_id: str,
+        resource_type: PolicyResourceType,
+        resource_id: str,
+        *,
+        effect: AccessGrantEffect = AccessGrantEffect.ALLOW,
+        expires_at: datetime | None = None,
+    ) -> None:
+        key = (
+            subject_type.value,
+            subject_id,
+            resource_type.value,
+            resource_id,
+            AccessCapability.USE.value,
+            effect.value,
+        )
+        if key in existing_grants:
+            return
+        service.create_access_grant(
+            DataAccessGrantCreateRequest(
+                subject_type=subject_type,
+                subject_id=subject_id,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                capability=AccessCapability.USE,
+                effect=effect,
+                expires_at=expires_at,
+            ),
+            tenant_id="default",
+            created_by="demo",
+        )
+        existing_grants.add(key)
+
+    group_grants: dict[str, dict[PolicyResourceType, list[str]]] = {
+        "east_operations": {
+            PolicyResourceType.SEMANTIC_MODEL: ["commerce"],
+            PolicyResourceType.METRIC: [
+                "net_revenue",
+                "gmv",
+                "order_count",
+                "average_order_value",
+                "gross_profit",
+                "gross_margin_rate",
+                "inventory_value",
+                "logistics_on_time_rate",
+            ],
+            PolicyResourceType.DIMENSION: [
+                "order_date",
+                "channel",
+                "region",
+                "city",
+                "warehouse",
+                "customer_segment",
+                "product_category",
+            ],
+        },
+        "marketing_growth": {
+            PolicyResourceType.SEMANTIC_MODEL: ["marketing"],
+            PolicyResourceType.METRIC: [
+                "visitor_count",
+                "new_visitor_count",
+                "new_visitor_rate",
+                "session_count",
+                "page_view_count",
+                "registration_count",
+                "marketing_order_count",
+                "marketing_average_order_value",
+                "marketing_gmv",
+                "marketing_conversion_rate",
+                "ad_spend",
+                "marketing_roi",
+            ],
+            PolicyResourceType.DIMENSION: [
+                "stat_date",
+                "city",
+                "channel",
+                "campaign_type",
+                "device_platform",
+                "placement",
+                "audience_type",
+            ],
+        },
+        "fulfillment_operations": {
+            PolicyResourceType.SEMANTIC_MODEL: ["logistics"],
+            PolicyResourceType.METRIC: [
+                "active_warehouse_count",
+                "active_rider_count",
+                "delivery_count",
+                "average_fulfillment_minutes",
+                "average_pick_minutes",
+                "average_dispatch_wait_minutes",
+                "average_travel_minutes",
+                "delivery_cost_per_order",
+                "logistics_on_time_rate",
+                "logistics_late_rate",
+            ],
+            PolicyResourceType.DIMENSION: [
+                "order_date",
+                "city",
+                "warehouse",
+                "rider_type",
+                "vehicle_type",
+                "shift_name",
+                "weather",
+            ],
+        },
+        "supply_chain_operations": {
+            PolicyResourceType.SEMANTIC_MODEL: ["supply_chain"],
+            PolicyResourceType.METRIC: [
+                "active_sku_count",
+                "active_supplier_count",
+                "purchase_amount",
+                "inventory_quantity",
+                "inventory_value",
+                "average_purchase_price",
+                "average_sale_price",
+                "gross_markup_rate",
+                "waste_rate",
+                "stockout_rate",
+                "average_lead_time_days",
+                "inventory_turnover_days",
+            ],
+            PolicyResourceType.DIMENSION: [
+                "snapshot_date",
+                "city",
+                "warehouse",
+                "product_category",
+                "subcategory",
+                "sku_name",
+                "supplier_name",
+                "sourcing_type",
+            ],
+        },
+        "regional_viewers": {
+            PolicyResourceType.SEMANTIC_MODEL: [
+                "commerce",
+                "marketing",
+                "logistics",
+                "supply_chain",
+            ],
+            PolicyResourceType.METRIC: [
+                "net_revenue",
+                "order_count",
+                "average_order_value",
+                "gross_margin_rate",
+                "marketing_gmv",
+                "marketing_conversion_rate",
+                "logistics_on_time_rate",
+                "average_fulfillment_minutes",
+                "inventory_value",
+                "waste_rate",
+            ],
+            PolicyResourceType.DIMENSION: [
+                "channel",
+                "city",
+                "warehouse",
+                "product_category",
+                "campaign_type",
+            ],
+        },
+    }
+    model_ids = {model.definition.model_id for model in semantic_catalog.list_models()}
+    metric_ids = {metric.metric_id for metric in semantic_catalog.list_metrics()}
+    dimension_ids = {
+        dimension.resource_id
+        for model in semantic_catalog.list_models()
+        for dimension in model.definition.dimensions
+    }
+    known_resources = {
+        PolicyResourceType.SEMANTIC_MODEL: model_ids,
+        PolicyResourceType.METRIC: metric_ids,
+        PolicyResourceType.DIMENSION: dimension_ids,
+    }
+    for group_id, resources in group_grants.items():
+        for resource_type, resource_ids in resources.items():
+            for resource_id in resource_ids:
+                if resource_id in known_resources[resource_type]:
+                    grant(
+                        AccessSubjectType.GROUP,
+                        group_id,
+                        resource_type,
+                        resource_id,
+                    )
+
+    grant(
+        AccessSubjectType.USER,
+        "ops-east@bi-agent.local",
+        PolicyResourceType.METRIC,
+        "waste_rate",
+    )
+    grant(
+        AccessSubjectType.USER,
+        "regional-viewer@bi-agent.local",
+        PolicyResourceType.METRIC,
+        "page_view_count",
+        expires_at=datetime(2027, 12, 31, tzinfo=timezone.utc),
+    )
+    grant(
+        AccessSubjectType.USER,
+        "regional-viewer@bi-agent.local",
+        PolicyResourceType.METRIC,
+        "gross_margin_rate",
+        effect=AccessGrantEffect.DENY,
+    )
 
 
 def _seed_lineage(
@@ -298,7 +629,7 @@ def _seed_lineage(
     )
     for model in semantic_catalog.list_models():
         lineage.record_semantic_model(model)
-    for metric in semantic_catalog.list_metrics(model_id="commerce"):
+    for metric in semantic_catalog.list_metrics():
         lineage.record_metric(metric)
 
 
@@ -321,45 +652,55 @@ def _seed_knowledge(service: KnowledgeService) -> None:
         KnowledgeDocumentCreateRequest(
             title="O2O 生鲜经营指标说明",
             content=(
-                "示例数据覆盖 GMV、实收金额、退款金额、净收入、商品成本、毛利额、"
-                "毛利率、客单价、综合优惠率、履约成本、贡献毛利、准时率、延迟率、"
-                "取消率、退款率、复购率和客诉率。比率指标均由已发布原子指标通过公式派生，"
-                "查询时必须经过语义编译和权限校验。"
+                "示例数据分为销售、营销、物流和供应链四个语义模型，共发布 92 个指标。"
+                "销售域覆盖 GMV、实收金额、退款金额、净收入、商品成本、毛利额、毛利率、"
+                "客单价、综合优惠率、贡献毛利、取消率、退款率、复购率和客诉率。"
+                "营销域覆盖访客、浏览、点击、注册、营销订单、营销 GMV、订单均价、"
+                "访问转化率、投放费用、单次点击成本、获客成本和营销 ROI。"
+                "物流域覆盖前置仓数、骑手数、配送单量、履约时间、准时率、延迟率、"
+                "异常率、履约成本和骑手人效。供应链域覆盖商品数、供应商数、采购、"
+                "库存、进价、售价、加价率、损耗率、缺货率、补货周期和周转天数。"
+                "比率指标均由已发布原子指标通过公式派生，查询时必须经过语义编译和权限校验。"
             ),
             domain="commerce",
             tags=["GMV", "毛利率", "履约", "营销", "指标"],
             source_ref="model:commerce",
-            version="3",
+            version="4",
         ),
         KnowledgeDocumentCreateRequest(
             title="O2O 生鲜经营维度说明",
             content=(
                 "销售渠道包括线上、门店、分销和第三方外卖。履约网络覆盖华东、华北、"
                 "华南、华中、西南、西北和东北，并细分到北京、上海、深圳等城市以及前置仓、"
-                "门店仓和中心仓。商品包含新鲜水果、时令蔬菜、肉禽蛋品、海鲜水产、"
-                "乳品烘焙、酒水饮料、粮油调味和日用百货八个一级品类及 24 个二级品类。"
+                "门店仓和中心仓，共 21 个城市、63 个前置仓。商品包含新鲜水果、"
+                "时令蔬菜、肉禽蛋品、海鲜水产、乳品烘焙、酒水饮料、粮油调味、"
+                "休闲零食、冷冻食品和"
+                "日用百货十个一级品类及 40 个二级品类，共 120 个 SKU。"
                 "客户可按新客、普通会员、银卡、金卡、黑金以及家庭结构、获客渠道分析。"
                 "营销和履约维度包括活动类型、优惠券类型、支付方式、配送时段、天气、"
-                "节假日、履约状态和设备平台。"
+                "节假日、履约状态、骑手类型、交通工具、班次、设备平台、供应商和采购模式。"
             ),
             domain="commerce",
             tags=["渠道", "城市", "前置仓", "品类", "SKU", "客户分层", "履约"],
             source_ref="model:commerce",
-            version="3",
+            version="4",
         ),
         KnowledgeDocumentCreateRequest(
             title="合成 O2O 示例数据集说明",
             content=(
                 "sales_fact 为订单商品明细粒度，每行代表一个订单中的一件 SKU。"
                 "订单级指标使用 COUNT DISTINCT order_id 或 customer_id，数量和金额指标"
-                "可按 order_id 去重后避免重复计算。数据为确定性合成数据，覆盖 2026 年"
-                "全年、72 个 SKU、约 3000 个订单和 8000 余行明细，可用于权限、口径、"
-                "时间趋势、维度下钻、异常和定制看板测试。"
+                "可按 order_id 去重后避免重复计算。数据为确定性合成数据，覆盖"
+                "2026-01-01 至 2026-12-27，包含 23,639 行销售明细、8,714 个订单、"
+                "3,000 个客户、"
+                "63 个前置仓、120 个 SKU、13,288 行营销事实、8,714 行配送事实和"
+                "29,484 行供应链快照。"
+                "可用于权限、口径、时间趋势、维度下钻、异常和定制看板测试。"
             ),
             domain="commerce",
             tags=["数据集", "sales_fact", "测试"],
             source_ref="dataset:commerce",
-            version="3",
+            version="4",
         ),
     ]
     for document in documents:
@@ -405,6 +746,39 @@ def _seed_workspace_and_dashboard(
             "按品类查看上周准时率",
             {"on_time_rate": "准时履约率", "product_category": "商品品类"},
             "识别履约体验较弱的商品品类",
+        ),
+        (
+            "查看最近7天每天用户数趋势",
+            {"visitor_count": "用户数", "stat_date": "日期"},
+            "跟踪营销触达用户规模变化",
+        ),
+        (
+            "按活动类型查看上周营销GMV",
+            {"marketing_gmv": "营销 GMV", "campaign_type": "活动类型"},
+            "比较不同营销活动带来的 GMV",
+        ),
+        (
+            "按仓库查看上周平均履约时间",
+            {
+                "average_fulfillment_minutes": "平均履约时间",
+                "warehouse": "履约仓",
+            },
+            "识别履约时长较高的仓网节点",
+        ),
+        (
+            "按城市查看上周配送准时率",
+            {"logistics_on_time_rate": "履约准时率", "city": "城市"},
+            "比较各城市配送准时表现",
+        ),
+        (
+            "按品类查看上周损耗率",
+            {"waste_rate": "库存损耗率", "product_category": "商品品类"},
+            "识别损耗压力较大的商品品类",
+        ),
+        (
+            "按仓库查看上周库存金额",
+            {"inventory_value": "库存金额", "warehouse": "仓网节点"},
+            "查看各履约仓在手库存金额",
         ),
     ]
     views: list[SavedView] = []
@@ -460,6 +834,119 @@ def _seed_workspace_and_dashboard(
     )
     lineage_service.record_dashboard(published)
     return views[0]
+
+
+def _seed_custom_dashboards(
+    *,
+    saved_view_service: SavedViewService,
+    dashboard_service: DashboardService,
+    lineage_service: LineageService,
+) -> None:
+    """Seed team dashboards after the reusable demo views are available."""
+    views_by_metric: dict[str, SavedView] = {}
+    for view in saved_view_service.list():
+        for metric in view.query_spec.metrics:
+            views_by_metric.setdefault(metric.metric_id, view)
+
+    existing_ids = {
+        dashboard.dashboard_id
+        for dashboard in dashboard_service.list_latest(tenant_id="default")
+    }
+    seeds = [
+        (
+            "east_operations_custom",
+            "华东经营定制看板",
+            "华东经营组共享的收入与毛利看板",
+            "团队定制",
+            "ops-east@bi-agent.local",
+            DashboardVisibility.RESTRICTED,
+            [DashboardAudience(subject_type="group", subject_id="east_operations")],
+            ["net_revenue", "gross_margin_rate"],
+        ),
+        (
+            "marketing_growth_custom",
+            "营销增长定制看板",
+            "覆盖用户触达、活动 GMV 与渠道增长的共享看板",
+            "团队定制",
+            "marketing@bi-agent.local",
+            DashboardVisibility.TENANT,
+            [],
+            ["visitor_count", "marketing_gmv"],
+        ),
+        (
+            "fulfillment_operations_custom",
+            "履约运营定制看板",
+            "履约运营组共享的仓网时效与准时率看板",
+            "团队定制",
+            "logistics@bi-agent.local",
+            DashboardVisibility.RESTRICTED,
+            [
+                DashboardAudience(
+                    subject_type="group", subject_id="fulfillment_operations"
+                )
+            ],
+            ["average_fulfillment_minutes", "logistics_on_time_rate"],
+        ),
+        (
+            "supply_chain_custom",
+            "商品供应链定制看板",
+            "商品供应链组共享的库存与损耗看板",
+            "团队定制",
+            "supply@bi-agent.local",
+            DashboardVisibility.RESTRICTED,
+            [
+                DashboardAudience(
+                    subject_type="group", subject_id="supply_chain_operations"
+                )
+            ],
+            ["inventory_value", "waste_rate"],
+        ),
+    ]
+
+    for (
+        dashboard_id,
+        name,
+        description,
+        folder,
+        owner,
+        visibility,
+        audiences,
+        metric_ids,
+    ) in seeds:
+        if dashboard_id in existing_ids:
+            continue
+        selected_views = [views_by_metric.get(metric_id) for metric_id in metric_ids]
+        if any(view is None for view in selected_views):
+            continue
+        dashboard = dashboard_service.create(
+            DashboardCreateRequest(
+                dashboard_id=dashboard_id,
+                name=name,
+                description=description,
+                folder=folder,
+                visibility=visibility,
+                audiences=audiences,
+                widgets=[
+                    DashboardWidget(
+                        view_id=view.view_id,
+                        title=view.name,
+                        column=index * 6,
+                        row=0,
+                        width=6,
+                        height=6,
+                    )
+                    for index, view in enumerate(selected_views)
+                    if view is not None
+                ],
+            ),
+            owner=owner,
+            tenant_id="default",
+        )
+        published = dashboard_service.publish(
+            dashboard.dashboard_id,
+            DashboardPublishRequest(published_by="demo"),
+        )
+        lineage_service.record_dashboard(published)
 
 
 def _seed_products_and_robots(
@@ -532,7 +1019,7 @@ def _seed_products_and_robots(
             product_id="commerce_analytics",
             definition=DataProductDefinition(
                 name="O2O 生鲜经营分析产品",
-                description="组合 O2O 语义模型、核心指标、履约看板和分析机器人",
+                description="组合 O2O 语义模型、核心指标、履约看板和数字 Agent",
                 domain="commerce",
                 owner="portal@bi-agent.local",
                 resources=resource_references,

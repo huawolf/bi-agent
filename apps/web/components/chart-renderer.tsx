@@ -52,14 +52,17 @@ export function ChartRenderer({
       />
     );
   }
+  const visibleRows = rows.slice(0, compact ? 6 : 12);
+  const visibleValues = values.slice(0, visibleRows.length);
   return (
     <BarChart
       chart={chart}
-      rows={rows}
-      values={values}
+      rows={visibleRows}
+      values={visibleValues}
       xField={xField}
       yLabel={yLabel}
       compact={compact}
+      totalRows={rows.length}
     />
   );
 }
@@ -123,6 +126,7 @@ function BarChart({
   xField,
   yLabel,
   compact,
+  totalRows,
 }: {
   chart: ChartSpec;
   rows: Row[];
@@ -130,13 +134,18 @@ function BarChart({
   xField?: string | null;
   yLabel: string;
   compact: boolean;
+  totalRows: number;
 }) {
   const maximum = Math.max(...values.map((value) => Math.abs(value)), 1);
   return (
     <div className={`chart-shell${compact ? " compact" : ""}`}>
       <div className="chart-caption">
         <span>{yLabel}</span>
-        <small>单位自动换算</small>
+        <small>
+          {totalRows > rows.length
+            ? `单位自动换算 · 前 ${rows.length}/${totalRows} 项`
+            : "单位自动换算"}
+        </small>
       </div>
       <div className="bar-chart" role="img" aria-label={chart.title}>
         {rows.map((row, index) => (

@@ -21,3 +21,12 @@ class AuthSession(BaseModel):
     token_type: Literal["bearer"] = "bearer"
     expires_at: datetime
     principal: Principal
+
+
+class UserAccount(BaseModel):
+    user_id: str
+    tenant_id: str
+    display_name: str
+    roles: list[str]
+    enabled: bool
+    created_at: datetime

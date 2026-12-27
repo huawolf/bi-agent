@@ -14,6 +14,7 @@ from bi_contracts import (
     AuthSession,
     BiAgentError,
     CatalogSnapshot,
+    ChatAvailability,
     ChatRequest,
     ComparisonRequest,
     Conversation,
@@ -45,6 +46,8 @@ from bi_contracts import (
     MetricDraftUpdate,
     MetricPublishRequest,
     MetricVersion,
+    PersonalDashboardSettings,
+    PersonalDashboardSettingsUpdate,
     PolicyResourceType,
     Principal,
     QueryRun,
@@ -66,6 +69,7 @@ from bi_contracts import (
     TransformationModel,
     TransformationModelCreateRequest,
     UnauthorizedError,
+    UserAccount,
 )
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -100,7 +104,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=list(resolved.web_origins),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=[
             "Authorization",
             "Content-Type",
@@ -168,6 +172,14 @@ def create_app(
         principal: Principal = Depends(_principal),
     ) -> Principal:
         return principal
+
+    @application.get("/api/v1/admin/users", response_model=list[UserAccount])
+    def list_users(
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> list[UserAccount]:
+        _require_admin(principal)
+        return runtime.auth_service.list_users(principal.tenant_id)
 
     @application.post(
         "/api/v1/semantic/models",
@@ -261,6 +273,7 @@ def create_app(
                 AccessRequirement(
                     resource_type=PolicyResourceType.METRIC,
                     resource_id=item.metric_id,
+                    parent_model_id=item.definition.model_id,
                     capability=AccessCapability.DISCOVER,
                 )
                 for item in metrics
@@ -291,12 +304,14 @@ def create_app(
         runtime: Runtime = Depends(_runtime),
         principal: Principal = Depends(_principal),
     ) -> MetricVersion:
+        metric = runtime.semantic_catalog.get_metric(metric_id, version)
         decision = runtime.governance_service.check_access(
             principal,
             [
                 AccessRequirement(
                     resource_type=PolicyResourceType.METRIC,
                     resource_id=metric_id,
+                    parent_model_id=metric.definition.model_id,
                     capability=AccessCapability.DISCOVER,
                 )
             ],
@@ -307,7 +322,7 @@ def create_app(
                 f"Metric {metric_id} is not visible to the current user",
                 status_code=403,
             )
-        return runtime.semantic_catalog.get_metric(metric_id, version)
+        return metric
 
     @application.post("/api/v1/semantic/query", response_model=ResultSet)
     def semantic_query(
@@ -537,6 +552,22 @@ def create_app(
             tenant_id=principal.tenant_id,
         )
 
+    @application.delete(
+        "/api/v1/governance/access-grants/{grant_id}",
+        status_code=204,
+    )
+    def revoke_data_access_grant(
+        grant_id: str,
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> Response:
+        _require_data_admin(principal)
+        runtime.governance_service.revoke_access_grant(
+            grant_id,
+            tenant_id=principal.tenant_id,
+        )
+        return Response(status_code=204)
+
     @application.get(
         "/api/v1/governance/me",
         response_model=EffectiveAccessSummary,
@@ -649,12 +680,29 @@ def create_app(
         principal: Principal = Depends(_principal),
     ) -> SavedView:
         metric_versions = []
+        save_request = payload
         if payload.query_run_id is not None:
             run = runtime.query_run_store.get(payload.query_run_id)
             if run.compiled_query is not None:
                 metric_versions = run.compiled_query.applied_metric_versions
+                versions = {item.metric_id: item.version for item in metric_versions}
+                pinned_metrics = [
+                    metric.model_copy(
+                        update={
+                            "version": versions.get(metric.metric_id, metric.version)
+                        }
+                    )
+                    for metric in payload.query_spec.metrics
+                ]
+                save_request = payload.model_copy(
+                    update={
+                        "query_spec": payload.query_spec.model_copy(
+                            update={"metrics": pinned_metrics}
+                        )
+                    }
+                )
         view = runtime.saved_view_service.save(
-            payload,
+            save_request,
             owner=principal.user_id,
             metric_versions=metric_versions,
         )
@@ -823,6 +871,52 @@ def create_app(
         return runtime.custom_dashboard_service.list_for(principal)
 
     @application.get(
+        "/api/v1/personal-dashboard/settings",
+        response_model=PersonalDashboardSettings,
+    )
+    def get_personal_dashboard_settings(
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> PersonalDashboardSettings:
+        return runtime.personal_dashboard_settings_service.get(
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+        )
+
+    @application.put(
+        "/api/v1/personal-dashboard/settings",
+        response_model=PersonalDashboardSettings,
+    )
+    def update_personal_dashboard_settings(
+        payload: PersonalDashboardSettingsUpdate,
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> PersonalDashboardSettings:
+        accessible_dashboard_ids = {
+            dashboard.dashboard_id
+            for dashboard in runtime.custom_dashboard_service.list_for(principal)
+        }
+        available_robot_ids = {
+            robot.robot_id
+            for robot in runtime.robot_service.list()
+            if robot.definition.enabled
+        }
+        return runtime.personal_dashboard_settings_service.update(
+            PersonalDashboardSettingsUpdate(
+                dashboard_ids=[
+                    item
+                    for item in payload.dashboard_ids
+                    if item in accessible_dashboard_ids
+                ],
+                robot_ids=[
+                    item for item in payload.robot_ids if item in available_robot_ids
+                ],
+            ),
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+        )
+
+    @application.get(
         "/api/v1/custom-dashboards/{dashboard_id}",
         response_model=CustomDashboardDetail,
     )
@@ -894,9 +988,16 @@ def create_app(
 
     @application.get("/api/v1/robots", response_model=list[Robot])
     def list_robots(
+        available: bool = Query(default=False),
         runtime: Runtime = Depends(_runtime),
         principal: Principal = Depends(_principal),
     ) -> list[Robot]:
+        if available:
+            return [
+                robot
+                for robot in runtime.robot_service.list()
+                if robot.definition.enabled
+            ]
         return runtime.robot_service.list(owner=principal.user_id)
 
     @application.post("/api/v1/robots/run-due", response_model=list[RobotRun])
@@ -946,6 +1047,13 @@ def create_app(
         principal: Principal = Depends(_principal),
     ) -> StreamingResponse:
         service: ChatService = runtime.chat_service
+        availability = service.get_availability()
+        if not availability.available:
+            raise BiAgentError(
+                "llm_not_configured",
+                availability.message,
+                status_code=503,
+            )
         return StreamingResponse(
             service.stream(
                 payload,
@@ -958,6 +1066,16 @@ def create_app(
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @application.get(
+        "/api/v1/chat/availability",
+        response_model=ChatAvailability,
+    )
+    def chat_availability(
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> ChatAvailability:
+        return runtime.chat_service.get_availability()
 
     @application.get(
         "/api/v1/conversations/{conversation_id}",

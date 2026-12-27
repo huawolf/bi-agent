@@ -61,6 +61,10 @@ export default function AdminSettingsPage() {
 
   if (loading) return <PageLoading label="正在读取平台设置..." />;
 
+  const modelAvailable = Boolean(
+    settings?.enabled && settings.endpoint && settings.model,
+  );
+
   return (
     <div className="page-stack admin-page">
       <PageHeader
@@ -121,13 +125,17 @@ export default function AdminSettingsPage() {
         <aside className="surface-card settings-status-card">
           <span className="settings-status-icon"><Icon name="robot" size={23} /></span>
           <span className="section-kicker">CURRENT STATUS</span>
-          <h2>{settings?.enabled && settings?.endpoint ? "模型连接已配置" : "使用确定性规划器"}</h2>
-          <p>没有可用模型配置或模型调用校验失败时，分析工作台会自动回退到确定性规划器。</p>
+          <h2>{modelAvailable ? "模型连接已配置" : "未配置可用模型"}</h2>
+          <p>
+            {modelAvailable
+              ? "数据 Agent 将使用当前模型生成结构化查询，SQL 仍由确定性语义编译器生成。"
+              : "数据 Agent 必须配置并启用 LLM。完成配置前，问数、知识咨询、归因和报告均不可用。"}
+          </p>
           <dl>
             <div><dt>认证状态</dt><dd>{settings?.api_key_configured ? "密钥已配置" : "未配置密钥"}</dd></div>
             <div><dt>API Key 尾号</dt><dd>{settings?.api_key_hint ?? "—"}</dd></div>
             <div><dt>超时</dt><dd>{settings?.timeout_seconds ?? timeoutSeconds} 秒</dd></div>
-            <div><dt>配置来源</dt><dd>{settings?.updated_at ? "平台数据库" : "环境变量回退"}</dd></div>
+            <div><dt>配置来源</dt><dd>{settings?.updated_at ? "平台数据库" : "环境变量"}</dd></div>
           </dl>
         </aside>
       </section>
