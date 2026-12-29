@@ -1,10 +1,13 @@
 """Persist declared and runtime-derived lineage edges."""
 
+import re
 from collections import deque
 
 from bi_contracts import (
+    CatalogSnapshot,
     DashboardVersion,
     DataProductVersion,
+    DataSource,
     LineageEdge,
     LineageEvidenceType,
     LineageGraph,
@@ -51,6 +54,8 @@ class LineageService:
     def upsert_node(
         self,
         node: LineageNode,
+        *,
+        merge_metadata: bool = False,
     ) -> LineageNode:
         with Session(self.engine) as session:
             current = (
@@ -72,13 +77,18 @@ class LineageService:
                     )
                 )
             else:
+                node_metadata = (
+                    {**dict(current["metadata"] or {}), **node.metadata}
+                    if merge_metadata
+                    else node.metadata
+                )
                 session.execute(
                     lineage_nodes.update()
                     .where(lineage_nodes.c.node_id == node.node_id)
                     .values(
                         node_type=node.node_type.value,
                         name=node.name,
-                        metadata=node.metadata,
+                        metadata=node_metadata,
                     )
                 )
             session.commit()
@@ -109,6 +119,67 @@ class LineageService:
                 session.commit()
         return edge
 
+    def record_catalog_snapshot(
+        self,
+        source: DataSource,
+        snapshot: CatalogSnapshot,
+    ) -> None:
+        """Record catalog tables and physical fields for object-level lineage."""
+        source_node_id = f"datasource:{source.data_source_id}"
+        self.upsert_node(
+            LineageNode(
+                node_id=source_node_id,
+                node_type=LineageNodeType.DATASOURCE,
+                name=source.name,
+                metadata={
+                    "kind": source.kind.value,
+                    "snapshot_version": snapshot.version,
+                },
+            )
+        )
+        for table in snapshot.tables:
+            table_node_id_value = table_node_id(table.table_name)
+            self.upsert_node(
+                LineageNode(
+                    node_id=table_node_id_value,
+                    node_type=LineageNodeType.TABLE,
+                    name=table.table_name,
+                    metadata={
+                        "data_source_id": source.data_source_id,
+                        "dataset": source.data_source_id,
+                        "schema": table.schema_name,
+                        "column_count": len(table.columns),
+                        "snapshot_version": snapshot.version,
+                    },
+                )
+            )
+            self.add_edge(
+                LineageEdge(
+                    source_id=source_node_id,
+                    target_id=table_node_id_value,
+                    evidence_type=LineageEvidenceType.RUNTIME,
+                    evidence=(
+                        f"catalog_snapshot:{source.data_source_id}@{snapshot.version}"
+                    ),
+                )
+            )
+            for column in table.columns:
+                self.upsert_node(
+                    LineageNode(
+                        node_id=field_node_id(table.table_name, column.name),
+                        node_type=LineageNodeType.FIELD,
+                        name=f"{table.table_name}.{column.name}",
+                        metadata={
+                            "data_source_id": source.data_source_id,
+                            "table_name": table.table_name,
+                            "column_name": column.name,
+                            "data_type": column.data_type,
+                            "nullable": column.nullable,
+                            "ordinal_position": column.ordinal_position,
+                        },
+                    )
+                )
+
     def record_semantic_model(self, model: SemanticModelVersion) -> None:
         definition = model.definition
         table_id = table_node_id(definition.table_name)
@@ -137,6 +208,59 @@ class LineageService:
                 evidence=f"semantic_model:{definition.model_id}@{model.version}",
             )
         )
+        for dimension in definition.dimensions:
+            physical_field = _simple_field_reference(dimension.expression)
+            if physical_field is None:
+                continue
+            physical_field_node_id = field_node_id(
+                definition.table_name,
+                physical_field,
+            )
+            logical_field_node_id = semantic_field_node_id(
+                definition.model_id,
+                dimension.name,
+            )
+            self.upsert_node(
+                LineageNode(
+                    node_id=physical_field_node_id,
+                    node_type=LineageNodeType.FIELD,
+                    name=f"{definition.table_name}.{physical_field}",
+                    metadata={
+                        "table_name": definition.table_name,
+                        "column_name": physical_field,
+                        "physical": True,
+                    },
+                ),
+                merge_metadata=True,
+            )
+            self.upsert_node(
+                LineageNode(
+                    node_id=logical_field_node_id,
+                    node_type=LineageNodeType.FIELD,
+                    name=(
+                        f"{definition.name} · {dimension.description or dimension.name}"
+                    ),
+                    metadata={
+                        "model_id": definition.model_id,
+                        "table_name": definition.table_name,
+                        "dimension_name": dimension.name,
+                        "expression": dimension.expression,
+                        "data_type": dimension.data_type.value,
+                        "physical": False,
+                    },
+                )
+            )
+            self.add_edge(
+                LineageEdge(
+                    source_id=physical_field_node_id,
+                    target_id=logical_field_node_id,
+                    evidence_type=LineageEvidenceType.DECLARED,
+                    evidence=(
+                        f"dimension:{definition.model_id}.{dimension.name}"
+                        f"@{model.version}"
+                    ),
+                )
+            )
 
     def record_metric(self, metric: MetricVersion) -> None:
         model_node_id = semantic_model_node_id(metric.definition.model_id)
@@ -244,15 +368,91 @@ class LineageService:
                 metadata={"version": dashboard.version},
             )
         )
-        for widget in dashboard.widgets:
+        for index, widget in enumerate(dashboard.widgets):
+            if widget.query_spec is not None and widget.chart_spec is not None:
+                chart_node_id = (
+                    f"chart:{dashboard.dashboard_id}:v{dashboard.version}:{index}"
+                )
+                self.upsert_node(
+                    LineageNode(
+                        node_id=chart_node_id,
+                        node_type=LineageNodeType.CHART,
+                        name=widget.title or widget.chart_spec.title,
+                        metadata={
+                            "chart_type": widget.chart_spec.chart_type.value,
+                            "query_spec": {
+                                "model_ids": [
+                                    item.model_dump(mode="json")
+                                    for item in widget.query_spec.model_ids
+                                ],
+                                "metrics": [
+                                    item.model_dump(mode="json")
+                                    for item in widget.query_spec.metrics
+                                ],
+                            },
+                        },
+                    )
+                )
+                for metric in widget.query_spec.metrics:
+                    self.add_edge(
+                        LineageEdge(
+                            source_id=metric_node_id_for(metric.metric_id),
+                            target_id=chart_node_id,
+                            evidence_type=LineageEvidenceType.DECLARED,
+                            evidence=(
+                                f"dashboard:{dashboard.dashboard_id}"
+                                f"@{dashboard.version}"
+                            ),
+                        )
+                    )
+                source_id = chart_node_id
+            else:
+                source_id = f"chart:{widget.view_id}"
             self.add_edge(
                 LineageEdge(
-                    source_id=f"chart:{widget.view_id}",
+                    source_id=source_id,
                     target_id=dashboard_node_id,
                     evidence_type=LineageEvidenceType.DECLARED,
                     evidence=f"dashboard:{dashboard.dashboard_id}@{dashboard.version}",
                 )
             )
+
+    def delete_dashboard(self, dashboard_id: str) -> None:
+        """Remove a dashboard node, inline chart nodes, and their lineage edges."""
+        dashboard_node_id = f"dashboard:{dashboard_id}"
+        inline_chart_prefix = f"chart:{dashboard_id}:v"
+        evidence_prefix = f"dashboard:{dashboard_id}@"
+        with Session(self.engine) as session:
+            node_ids = {dashboard_node_id}
+            node_rows = session.execute(
+                lineage_nodes.select().with_only_columns(lineage_nodes.c.node_id)
+            ).all()
+            node_ids.update(
+                str(row[0])
+                for row in node_rows
+                if str(row[0]).startswith(inline_chart_prefix)
+            )
+            edge_rows = session.execute(lineage_edges.select()).mappings().all()
+            for row in edge_rows:
+                related_to_dashboard = (
+                    row["source_id"] in node_ids
+                    or row["target_id"] in node_ids
+                    or str(row["evidence"]).startswith(evidence_prefix)
+                )
+                if not related_to_dashboard:
+                    continue
+                session.execute(
+                    lineage_edges.delete().where(
+                        (lineage_edges.c.source_id == row["source_id"])
+                        & (lineage_edges.c.target_id == row["target_id"])
+                        & (lineage_edges.c.evidence_type == row["evidence_type"])
+                    )
+                )
+            if node_ids:
+                session.execute(
+                    lineage_nodes.delete().where(lineage_nodes.c.node_id.in_(node_ids))
+                )
+            session.commit()
 
     def record_report(self, report: ReportDocument) -> None:
         report_node_id = f"report:{report.report_id}"
@@ -382,6 +582,14 @@ def table_node_id(table_name: str) -> str:
     return f"table:{table_name}"
 
 
+def field_node_id(table_name: str, column_name: str) -> str:
+    return f"field:{table_name}.{column_name}"
+
+
+def semantic_field_node_id(model_id: str, dimension_name: str) -> str:
+    return f"semantic_field:{model_id}.{dimension_name}"
+
+
 def semantic_model_node_id(model_id: str) -> str:
     return f"semantic_model:{model_id}"
 
@@ -392,3 +600,13 @@ def metric_node_id_for(metric_id: str) -> str:
 
 def _resource_node_id(resource_type: str, resource_id: str) -> str:
     return f"{resource_type}:{resource_id}"
+
+
+def _simple_field_reference(expression: str) -> str | None:
+    candidate = expression.strip()
+    if len(candidate) >= 2 and candidate[0] == candidate[-1]:
+        if candidate[0] in {'"', "`"}:
+            candidate = candidate[1:-1]
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", candidate):
+        return candidate
+    return None

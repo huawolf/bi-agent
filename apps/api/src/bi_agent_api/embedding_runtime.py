@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from bi_contracts import BiAgentError, EmbeddingSpec
-from bi_platform import LlmConnection, PlatformSettingsService
+from bi_contracts import BiAgentError, EmbeddingSettings, EmbeddingSpec
+from bi_platform import EmbeddingConnection, LlmConnection, PlatformSettingsService
 from bi_retrieval import EmbeddingProvider, OpenAICompatibleEmbeddingProvider
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -26,6 +26,7 @@ class ConfiguredEmbeddingProvider:
         model: str = DEFAULT_EMBEDDING_MODEL,
         revision: str = DEFAULT_EMBEDDING_REVISION,
         dimension: int = DEFAULT_EMBEDDING_DIMENSION,
+        timeout_seconds: float = 8.0,
         batch_size: int = 32,
         max_concurrency: int = 3,
     ) -> None:
@@ -37,20 +38,41 @@ class ConfiguredEmbeddingProvider:
         self._model = model or DEFAULT_EMBEDDING_MODEL
         self._revision = revision
         self._dimension = dimension
+        self._timeout_seconds = timeout_seconds
         self._batch_size = batch_size
         self._max_concurrency = max_concurrency
 
     @property
     def spec(self) -> EmbeddingSpec:
+        settings = self._effective_settings()
         return EmbeddingSpec(
             provider="openrouter",
-            model=self._model,
-            revision=self._revision,
-            dimension=self._dimension,
+            model=settings.model or self._model,
+            revision=settings.revision or self._revision,
+            dimension=settings.dimension,
             distance_metric="cosine",
             normalize=True,
-            endpoint_ref=self._base_url,
+            endpoint_ref=(settings.endpoint or self._base_url).rstrip("/"),
             adapter_version="openai-compatible-v1",
+        )
+
+    @property
+    def timeout_seconds(self) -> float:
+        return self._effective_settings().timeout_seconds
+
+    @property
+    def cache_key(self) -> tuple[object, ...]:
+        settings = self._effective_settings()
+        return (
+            settings.enabled,
+            settings.endpoint,
+            settings.model,
+            settings.revision,
+            settings.dimension,
+            settings.timeout_seconds,
+            settings.batch_size,
+            settings.max_concurrency,
+            settings.updated_at.isoformat() if settings.updated_at else None,
         )
 
     async def embed_documents(
@@ -78,14 +100,54 @@ class ConfiguredEmbeddingProvider:
         )
 
     def _provider(self) -> EmbeddingProvider:
+        connection = self._settings.get_embedding_connection(
+            self._tenant_id,
+            fallback=self._fallback_connection(),
+        )
+        if connection is None:
+            raise BiAgentError(
+                "embedding_not_configured",
+                "Embedding 配置已停用或缺少必填项。",
+                status_code=503,
+            )
         return OpenAICompatibleEmbeddingProvider(
-            base_url=self._base_url,
+            base_url=connection.endpoint,
+            model=connection.model,
+            revision=connection.revision,
+            dimension=connection.dimension,
+            api_key=self._resolve_api_key(),
+            provider="openrouter",
+            endpoint_ref=connection.endpoint,
+            batch_size=connection.batch_size,
+            max_concurrency=connection.max_concurrency,
+        )
+
+    def _effective_settings(self) -> EmbeddingSettings:
+        return self._settings.get_embedding(
+            self._tenant_id,
+            fallback=self._fallback_settings(),
+        )
+
+    def _fallback_settings(self) -> EmbeddingSettings:
+        return EmbeddingSettings(
+            tenant_id=self._tenant_id,
+            endpoint=self._base_url,
             model=self._model,
             revision=self._revision,
             dimension=self._dimension,
-            api_key=self._resolve_api_key(),
-            provider="openrouter",
-            endpoint_ref=self._base_url,
+            timeout_seconds=self._timeout_seconds,
+            batch_size=self._batch_size,
+            max_concurrency=self._max_concurrency,
+            enabled=True,
+        )
+
+    def _fallback_connection(self) -> EmbeddingConnection:
+        return EmbeddingConnection(
+            endpoint=self._base_url,
+            model=self._model,
+            revision=self._revision,
+            dimension=self._dimension,
+            timeout_seconds=self._timeout_seconds,
             batch_size=self._batch_size,
             max_concurrency=self._max_concurrency,
         )

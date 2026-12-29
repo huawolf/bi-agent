@@ -29,6 +29,7 @@ from bi_contracts import (
     DashboardDraftUpdate,
     DashboardPublishRequest,
     DashboardVersion,
+    DashboardWidget,
     DataAccessGrant,
     DataAccessGrantCreateRequest,
     DataProductCreateRequest,
@@ -36,6 +37,8 @@ from bi_contracts import (
     DataProductVersion,
     DataSource,
     EffectiveAccessSummary,
+    EmbeddingSettings,
+    EmbeddingSettingsUpdateRequest,
     KnowledgeAnswer,
     KnowledgeDocument,
     KnowledgeDocumentCreateRequest,
@@ -83,6 +86,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.responses import Response
 
+from bi_agent_api.embedding_runtime import OPENROUTER_BASE_URL
 from bi_agent_api.runtime import Runtime, build_runtime
 from bi_agent_api.settings import Settings
 
@@ -370,7 +374,10 @@ def create_app(
         data_source_id: str,
         runtime: Runtime = Depends(_runtime),
     ) -> CatalogSnapshot:
-        return runtime.catalog_service.sync(data_source_id)
+        source = runtime.catalog_service.get_data_source(data_source_id)
+        snapshot = runtime.catalog_service.sync(data_source_id)
+        runtime.lineage_service.record_catalog_snapshot(source, snapshot)
+        return snapshot
 
     @application.get(
         "/api/v1/catalog/datasources/{data_source_id}/snapshot",
@@ -606,6 +613,37 @@ def create_app(
             updated_by=principal.user_id,
         )
 
+    @application.get(
+        "/api/v1/admin/settings/embedding",
+        response_model=EmbeddingSettings,
+    )
+    def get_embedding_settings(
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> EmbeddingSettings:
+        _require_admin(principal)
+        return runtime.platform_settings_service.get_embedding(
+            "platform",
+            fallback=_embedding_settings_fallback(runtime),
+        )
+
+    @application.put(
+        "/api/v1/admin/settings/embedding",
+        response_model=EmbeddingSettings,
+    )
+    def update_embedding_settings(
+        payload: EmbeddingSettingsUpdateRequest,
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> EmbeddingSettings:
+        _require_admin(principal)
+        return runtime.platform_settings_service.update_embedding(
+            "platform",
+            payload,
+            updated_by=principal.user_id,
+            fallback=_embedding_settings_fallback(runtime),
+        )
+
     @application.get("/api/v1/lineage/graph", response_model=LineageGraph)
     def get_lineage(
         node_id: str | None = Query(default=None),
@@ -762,7 +800,7 @@ def create_app(
         runtime: Runtime = Depends(_runtime),
         principal: Principal = Depends(_principal),
     ) -> DashboardDraft:
-        _require_owned_dashboard_views(payload.widgets, runtime, principal)
+        _validate_dashboard_widgets(payload.widgets, runtime, principal)
         return runtime.dashboard_service.create(
             payload,
             owner=principal.user_id,
@@ -787,7 +825,7 @@ def create_app(
             draft,
             principal,
         )
-        _require_owned_dashboard_views(
+        _validate_dashboard_widgets(
             draft.widgets,
             runtime,
             principal,
@@ -807,7 +845,14 @@ def create_app(
         principal: Principal = Depends(_principal),
     ) -> list[DashboardVersion]:
         summaries = runtime.custom_dashboard_service.list_for(principal)
-        return [runtime.dashboard_service.get(item.dashboard_id) for item in summaries]
+        details = [
+            runtime.custom_dashboard_service.get_for(
+                item.dashboard_id,
+                principal,
+            )
+            for item in summaries
+        ]
+        return [_visible_dashboard_version(item) for item in details]
 
     @application.patch(
         "/api/v1/dashboards/{dashboard_id}/draft",
@@ -827,7 +872,7 @@ def create_app(
             principal,
         )
         if payload.widgets is not None:
-            _require_owned_dashboard_views(payload.widgets, runtime, principal)
+            _validate_dashboard_widgets(payload.widgets, runtime, principal)
         return runtime.dashboard_service.update_draft(dashboard_id, payload)
 
     @application.get(
@@ -861,11 +906,12 @@ def create_app(
         runtime: Runtime = Depends(_runtime),
         principal: Principal = Depends(_principal),
     ) -> DashboardVersion:
-        return runtime.custom_dashboard_service.get_for(
+        detail = runtime.custom_dashboard_service.get_for(
             dashboard_id,
             principal,
             version=version,
-        ).dashboard
+        )
+        return _visible_dashboard_version(detail)
 
     @application.get(
         "/api/v1/custom-dashboards",
@@ -936,6 +982,23 @@ def create_app(
             dashboard_id,
             principal,
         )
+
+    @application.delete(
+        "/api/v1/custom-dashboards/{dashboard_id}",
+        status_code=204,
+    )
+    def delete_custom_dashboard(
+        dashboard_id: str,
+        runtime: Runtime = Depends(_runtime),
+        principal: Principal = Depends(_principal),
+    ) -> Response:
+        runtime.custom_dashboard_service.delete_for(dashboard_id, principal)
+        runtime.lineage_service.delete_dashboard(dashboard_id)
+        runtime.personal_dashboard_settings_service.remove_dashboard(
+            dashboard_id,
+            tenant_id=principal.tenant_id,
+        )
+        return Response(status_code=204)
 
     @application.post(
         "/api/v1/products",
@@ -1254,6 +1317,21 @@ def _require_admin(principal: Principal) -> None:
         )
 
 
+def _embedding_settings_fallback(runtime: Runtime) -> EmbeddingSettings:
+    settings = runtime.settings
+    return EmbeddingSettings(
+        tenant_id="platform",
+        endpoint=settings.embedding_base_url or OPENROUTER_BASE_URL,
+        model=settings.embedding_model,
+        revision=settings.embedding_revision,
+        dimension=settings.embedding_dimension,
+        timeout_seconds=settings.embedding_timeout_seconds,
+        batch_size=settings.embedding_batch_size,
+        max_concurrency=settings.embedding_max_concurrency,
+        enabled=True,
+    )
+
+
 def _require_data_admin(principal: Principal) -> None:
     if not ({"admin", "data_steward"} & set(principal.roles)):
         raise BiAgentError(
@@ -1275,22 +1353,36 @@ def _require_dashboard_editor(
         )
 
 
-def _require_owned_dashboard_views(
-    widgets: Sequence[object],
+def _validate_dashboard_widgets(
+    widgets: Sequence[DashboardWidget],
     runtime: Runtime,
     principal: Principal,
 ) -> None:
     for widget in widgets:
-        view_id = getattr(widget, "view_id", None)
-        if not isinstance(view_id, str):
+        if widget.view_id is None:
+            if widget.query_spec is None:
+                raise BiAgentError(
+                    "dashboard_widget_invalid",
+                    "An inline dashboard widget requires a QuerySpec",
+                    status_code=422,
+                )
+            runtime.query_service.validate(widget.query_spec, principal)
             continue
-        view = runtime.saved_view_service.get(view_id)
+        view = runtime.saved_view_service.get(widget.view_id)
         if not principal.is_admin and view.owner != principal.user_id:
             raise BiAgentError(
                 "dashboard_view_access_denied",
                 "A custom dashboard can only use the owner's saved views",
                 status_code=403,
             )
+
+
+def _visible_dashboard_version(
+    detail: CustomDashboardDetail,
+) -> DashboardVersion:
+    return detail.dashboard.model_copy(
+        update={"widgets": [item.widget for item in detail.widgets if item.allowed]}
+    )
 
 
 def _is_public_path(path: str) -> bool:

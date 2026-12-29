@@ -31,8 +31,6 @@ from bi_contracts import (
     KnowledgeDocumentCreateRequest,
     LineageEdge,
     LineageEvidenceType,
-    LineageNode,
-    LineageNodeType,
     PolicyEffect,
     PolicyResourceType,
     Principal,
@@ -49,7 +47,13 @@ from bi_knowledge import KnowledgeService
 from bi_lineage import LineageService
 from bi_platform import AuthService, LlmConnection, PlatformSettingsService
 from bi_products import DataProductService, RobotService
-from bi_query import DuckDBExecutor, QueryService
+from bi_query import (
+    ClickHouseExecutor,
+    DuckDBExecutor,
+    PostgresExecutor,
+    QueryExecutor,
+    QueryService,
+)
 from bi_query.storage import QueryRunStore
 from bi_semantic import SemanticCatalog, SemanticCompiler
 from bi_visual import (
@@ -93,7 +97,15 @@ class Runtime:
     chat_service: ChatService
 
     def close(self) -> None:
+        self.query_service.close()
         self.engine.dispose()
+
+
+@dataclass(frozen=True)
+class _QueryBackend:
+    dialect: str
+    executor: QueryExecutor
+    source_snapshot: str
 
 
 def build_runtime(
@@ -146,6 +158,7 @@ def build_runtime(
         model=settings.embedding_model,
         revision=settings.embedding_revision,
         dimension=settings.embedding_dimension,
+        timeout_seconds=settings.embedding_timeout_seconds,
         batch_size=settings.embedding_batch_size,
         max_concurrency=settings.embedding_max_concurrency,
     )
@@ -156,7 +169,13 @@ def build_runtime(
     product_service = DataProductService(engine)
     robot_service = RobotService(engine)
 
-    if settings.bootstrap_demo:
+    query_backend = _build_query_backend(settings)
+    bootstrap_demo = (
+        settings.bootstrap_demo
+        and settings.analytics_backend.strip().lower() == "duckdb"
+    )
+
+    if bootstrap_demo:
         ensure_demo_database(settings.duckdb_path)
         catalog_service.register_duckdb(
             "commerce",
@@ -166,14 +185,13 @@ def build_runtime(
         catalog_service.sync("commerce")
         ensure_demo_catalog(semantic_catalog)
 
-    compiler = SemanticCompiler(semantic_catalog, dialect="duckdb")
-    executor = DuckDBExecutor(settings.duckdb_path)
+    compiler = SemanticCompiler(semantic_catalog, dialect=query_backend.dialect)
     query_run_store = QueryRunStore(engine)
     query_service = QueryService(
         compiler=compiler,
-        executor=executor,
+        executor=query_backend.executor,
         store=query_run_store,
-        source_snapshot=f"duckdb:{settings.duckdb_path.name}",
+        source_snapshot=query_backend.source_snapshot,
         policy_controller=governance_service,
     )
     analysis_service = AnalysisService(query_service, semantic_catalog)
@@ -215,7 +233,7 @@ def build_runtime(
         knowledge_service=knowledge_service,
     )
 
-    if settings.bootstrap_demo:
+    if bootstrap_demo:
         _seed_auth(auth_service, settings.demo_password)
         _seed_governance(governance_service, semantic_catalog)
         _seed_access_controls(governance_service, semantic_catalog)
@@ -269,6 +287,49 @@ def build_runtime(
         robot_service=robot_service,
         robot_runtime=robot_runtime,
         chat_service=chat_service,
+    )
+
+
+def _build_query_backend(settings: Settings) -> _QueryBackend:
+    backend = settings.analytics_backend.strip().lower()
+    if backend == "duckdb":
+        return _QueryBackend(
+            dialect="duckdb",
+            executor=DuckDBExecutor(settings.duckdb_path),
+            source_snapshot=f"duckdb:{settings.duckdb_path.name}",
+        )
+    if backend == "postgres":
+        if not settings.postgres_dsn:
+            raise ValueError(
+                "BI_POSTGRES_DSN is required when BI_ANALYTICS_BACKEND=postgres"
+            )
+        postgres_executor = PostgresExecutor(
+            settings.postgres_dsn,
+            query_timeout_seconds=settings.analytics_query_timeout_seconds,
+            connect_timeout_seconds=settings.analytics_connect_timeout_seconds,
+        )
+        return _QueryBackend(
+            dialect="postgres",
+            executor=postgres_executor,
+            source_snapshot=postgres_executor.source_snapshot,
+        )
+    if backend == "clickhouse":
+        if not settings.clickhouse_dsn:
+            raise ValueError(
+                "BI_CLICKHOUSE_DSN is required when BI_ANALYTICS_BACKEND=clickhouse"
+            )
+        clickhouse_executor = ClickHouseExecutor(
+            settings.clickhouse_dsn,
+            query_timeout_seconds=settings.analytics_query_timeout_seconds,
+            connect_timeout_seconds=settings.analytics_connect_timeout_seconds,
+        )
+        return _QueryBackend(
+            dialect="clickhouse",
+            executor=clickhouse_executor,
+            source_snapshot=clickhouse_executor.source_snapshot,
+        )
+    raise ValueError(
+        "BI_ANALYTICS_BACKEND must be one of: duckdb, postgres, clickhouse"
     )
 
 
@@ -630,20 +691,14 @@ def _seed_lineage(
     semantic_catalog: SemanticCatalog,
 ) -> None:
     source = catalog.get_data_source("commerce")
-    lineage.upsert_node(
-        LineageNode(
-            node_id="datasource:commerce",
-            node_type=LineageNodeType.DATASOURCE,
-            name=source.name,
-            metadata={"kind": source.kind.value},
-        )
-    )
+    snapshot = catalog.get_snapshot(source.data_source_id)
+    lineage.record_catalog_snapshot(source, snapshot)
     lineage.add_edge(
         LineageEdge(
-            source_id="datasource:commerce",
-            target_id="table:sales_fact",
-            evidence_type=LineageEvidenceType.RUNTIME,
-            evidence="catalog_snapshot:commerce",
+            source_id="table:sales_fact",
+            target_id="table:fact_order",
+            evidence_type=LineageEvidenceType.SQL_PARSED,
+            evidence="demo_materialization:fact_order",
         )
     )
     for model in semantic_catalog.list_models():
@@ -667,6 +722,29 @@ def _seed_knowledge(service: KnowledgeService) -> None:
             tags=["净收入", "指标口径"],
             source_ref="metric:net_revenue",
             version="3",
+        ),
+        KnowledgeDocumentCreateRequest(
+            title="销售额、成交额与订单金额口径说明",
+            content=(
+                "销售额、成交额和订单金额是业务口语，不是唯一的已发布指标名。"
+                "下单 GMV 等于有效订单商品标价成交总额，未扣优惠。"
+                "实收金额等于有效订单支付并扣除优惠后的金额，包含配送与包装费用。"
+                "净收入等于实收金额减去退款金额。"
+                "因此，成交额和订单金额可能分别指向下单 GMV、实收金额或净收入，"
+                "查询前必须按业务确认统计范围、订单状态、优惠和退款处理方式。"
+            ),
+            domain="commerce",
+            tags=[
+                "销售额",
+                "成交额",
+                "订单金额",
+                "GMV",
+                "实收金额",
+                "净收入",
+                "指标口径",
+            ],
+            source_ref="metric:gmv,paid_revenue,net_revenue",
+            version="1",
         ),
         KnowledgeDocumentCreateRequest(
             title="O2O 生鲜经营指标说明",

@@ -8,7 +8,7 @@ from typing import TypeVar
 
 from bi_agent import (
     OpenAICompatibleCandidateJudge,
-    QuestionPlanner,
+    OpenAICompatibleChatModeRouter,
     RetrievalPlanner,
 )
 from bi_contracts import (
@@ -16,7 +16,9 @@ from bi_contracts import (
     AccessRequirement,
     BiAgentError,
     ChatAvailability,
+    ChatMode,
     ComparisonRequest,
+    ConversationContext,
     PolicyResourceType,
     Principal,
     QuerySpec,
@@ -74,7 +76,7 @@ class ConfiguredQuestionPlanner:
         self._governance = governance_service
         self._retrieval_tenant_id = retrieval_tenant_id
         self._connection: LlmConnection | None = None
-        self._planner: QuestionPlanner | None = None
+        self._planner: RetrievalPlanner | None = None
         self._catalog_signature: tuple[object, ...] | None = None
 
     def availability(self) -> ChatAvailability:
@@ -96,8 +98,13 @@ class ConfiguredQuestionPlanner:
         question: str,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> QuerySpec:
-        return self._resolve().plan(question, principal=principal)
+        return self._resolve().plan(
+            question,
+            principal=principal,
+            conversation_context=conversation_context,
+        )
 
     def revise(
         self,
@@ -105,18 +112,53 @@ class ConfiguredQuestionPlanner:
         base: QuerySpec,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> QuerySpec:
-        return self._resolve().revise(question, base, principal=principal)
+        return self._resolve().revise(
+            question,
+            base,
+            principal=principal,
+            conversation_context=conversation_context,
+        )
+
+    def plan_turn(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
+    ) -> QuerySpec:
+        return self._resolve().plan_turn(
+            question,
+            principal=principal,
+            conversation_context=conversation_context,
+        )
+
+    def resolve_mode(
+        self,
+        question: str,
+        *,
+        conversation_context: ConversationContext | None = None,
+    ) -> ChatMode | None:
+        return self._resolve().resolve_mode(
+            question,
+            conversation_context=conversation_context,
+        )
 
     def plan_comparison(
         self,
         question: str,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> ComparisonRequest:
-        return self._resolve().plan_comparison(question, principal=principal)
+        return self._resolve().plan_comparison(
+            question,
+            principal=principal,
+            conversation_context=conversation_context,
+        )
 
-    def _resolve(self) -> QuestionPlanner:
+    def _resolve(self) -> RetrievalPlanner:
         connection = self._current_connection()
         if connection is None:
             raise BiAgentError(
@@ -138,7 +180,7 @@ class ConfiguredQuestionPlanner:
             fallback=self._bootstrap_connection,
         )
 
-    def _planner_for(self, connection: LlmConnection) -> QuestionPlanner:
+    def _planner_for(self, connection: LlmConnection) -> RetrievalPlanner:
         documents = SemanticEntityProjector(
             self._catalog,
             tenant_id=self._retrieval_tenant_id,
@@ -168,11 +210,22 @@ class ConfiguredQuestionPlanner:
         vector_retriever = self._build_vector_retriever(documents)
         if vector_retriever is not None:
             retrievers.append(vector_retriever)
+        embedding_timeout = self._embedding_timeout_seconds()
         pipeline = RetrievalPipeline(
             retrievers,
-            runtime=RetrievalRuntime(timeout_seconds=4.0),
+            runtime=RetrievalRuntime(
+                timeout_seconds=4.0,
+                embedding_timeout_seconds=embedding_timeout,
+                retriever_timeouts={"vector": embedding_timeout},
+            ),
         )
         judge = OpenAICompatibleCandidateJudge(
+            base_url=connection.endpoint,
+            model=connection.model,
+            api_key=connection.api_key,
+            timeout_seconds=connection.timeout_seconds,
+        )
+        mode_router = OpenAICompatibleChatModeRouter(
             base_url=connection.endpoint,
             model=connection.model,
             api_key=connection.api_key,
@@ -182,6 +235,7 @@ class ConfiguredQuestionPlanner:
             semantic_catalog=self._catalog,
             retrieval_pipeline=pipeline,
             candidate_judge=judge,
+            mode_router=mode_router,
             semantic_binder=SemanticBinder(
                 self._catalog,
                 access_checker=self._check_resource_access,
@@ -320,7 +374,10 @@ class ConfiguredQuestionPlanner:
         try:
             texts = [document.embedding_text() for document in vector_documents]
             vectors = _run_async(
-                self._embedding_provider.embed_documents(texts, timeout_seconds=8.0)
+                self._embedding_provider.embed_documents(
+                    texts,
+                    timeout_seconds=self._embedding_timeout_seconds(),
+                )
             )
         except (BiAgentError, ValueError, KeyError, TypeError):
             logger.warning(
@@ -353,7 +410,19 @@ class ConfiguredQuestionPlanner:
             (metric.metric_id, metric.version)
             for metric in self._catalog.list_metrics()
         )
-        return (models, metrics)
+        embedding_signature: object = None
+        if self._embedding_provider is not None:
+            embedding_signature = getattr(
+                self._embedding_provider,
+                "cache_key",
+                self._embedding_provider.spec.fingerprint,
+            )
+        return (models, metrics, embedding_signature)
+
+    def _embedding_timeout_seconds(self) -> float:
+        if self._embedding_provider is None:
+            return 8.0
+        return float(getattr(self._embedding_provider, "timeout_seconds", 8.0))
 
     @staticmethod
     def _document_business_words(

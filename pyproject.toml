@@ -66,6 +66,9 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers --import-mode=importlib"
+markers = [
+    "live_llm: run through a real configured LLM; requires BI_RUN_LIVE_LLM_TESTS=1",
+]
 
 [tool.mypy]
 python_version = "3.10"

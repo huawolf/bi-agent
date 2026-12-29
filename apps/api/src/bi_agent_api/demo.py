@@ -20,6 +20,7 @@ from bi_contracts import (
     MetricAggregation,
     MetricCreateRequest,
     MetricDefinition,
+    MetricDraftUpdate,
     MetricPublishRequest,
     MetricRef,
     MetricType,
@@ -1475,9 +1476,37 @@ def ensure_demo_catalog(catalog: SemanticCatalog) -> None:
 
     for metric_id, definition in _demo_metric_definitions():
         try:
-            catalog.get_metric(metric_id)
+            current = catalog.get_metric(metric_id)
         except NotFoundError:
             _create_and_publish(catalog, metric_id, definition)
+            continue
+        desired_synonyms = list(
+            dict.fromkeys(
+                [
+                    *current.definition.synonyms,
+                    *definition.synonyms,
+                ]
+            )
+        )
+        if desired_synonyms == current.definition.synonyms:
+            continue
+        draft = catalog.get_metric_draft(metric_id)
+        updated = draft.definition.model_copy(update={"synonyms": desired_synonyms})
+        draft = catalog.update_metric_draft(
+            metric_id,
+            MetricDraftUpdate(
+                definition=updated,
+                expected_revision=draft.draft_revision,
+            ),
+        )
+        catalog.publish_metric(
+            metric_id,
+            MetricPublishRequest(
+                expected_revision=draft.draft_revision,
+                published_by="demo",
+                change_note="补充业务别名以触发不确定口径澄清",
+            ),
+        )
 
 
 def _create_and_publish(
@@ -1585,7 +1614,11 @@ def _commerce_model() -> SemanticModelDefinition:
                 description="实际送达时间",
                 synonyms=["送达时间"],
             ),
-            _dimension("channel", description="销售渠道", synonyms=["订单渠道"]),
+            _dimension(
+                "channel",
+                description="销售渠道",
+                synonyms=["渠道", "订单渠道"],
+            ),
             _dimension(
                 "device_platform", description="下单设备平台", synonyms=["终端", "设备"]
             ),
@@ -1661,7 +1694,11 @@ def _marketing_model() -> SemanticModelDefinition:
             ),
             _dimension("region", description="业务大区"),
             _dimension("city", description="投放城市"),
-            _dimension("channel", description="触点渠道", synonyms=["媒体渠道"]),
+            _dimension(
+                "channel",
+                description="触点渠道",
+                synonyms=["渠道", "媒体渠道"],
+            ),
             _dimension("campaign_type", description="营销活动类型"),
             _dimension("device_platform", description="访问设备平台"),
             _dimension(
@@ -1707,7 +1744,7 @@ def _logistics_model() -> SemanticModelDefinition:
                 synonyms=["前置仓", "站点"],
             ),
             _dimension("fulfillment_type", description="履约仓类型"),
-            _dimension("channel", description="订单渠道"),
+            _dimension("channel", description="订单渠道", synonyms=["渠道"]),
             _dimension("rider", "rider_id", description="骑手", synonyms=["配送员"]),
             _dimension("rider_type", description="骑手用工类型"),
             _dimension("vehicle_type", description="配送交通工具"),
@@ -1799,6 +1836,7 @@ def _atomic(
     aggregation: MetricAggregation,
     *,
     description: str,
+    synonyms: list[str] | None = None,
     owner: str = "BI 数据团队",
     unit: str | None = None,
     currency: str | None = None,
@@ -1813,6 +1851,7 @@ def _atomic(
         model_id=model_id,
         name=name,
         display_name=name,
+        synonyms=synonyms or [],
         description=description,
         formula_description=description,
         aggregation=aggregation,
@@ -1840,6 +1879,7 @@ def _derived(
     base_metrics: list[str],
     *,
     description: str,
+    synonyms: list[str] | None = None,
     unit: str | None = None,
     precision: int | None = None,
     model_id: str = "commerce",
@@ -1850,6 +1890,7 @@ def _derived(
         model_id=model_id,
         name=name,
         display_name=name,
+        synonyms=synonyms or [],
         description=description,
         formula_description=description,
         metric_type=MetricType.DERIVED,
@@ -1881,6 +1922,7 @@ def _demo_metric_definitions() -> list[tuple[str, MetricDefinition]]:
                 "paid_amount_cents / 100.0",
                 MetricAggregation.SUM,
                 description="有效订单支付并扣除优惠后的实收金额，含配送与包装费用",
+                synonyms=["销售额", "成交额", "订单金额"],
                 owner="财务经营组",
                 unit="元",
                 currency="CNY",
@@ -1911,6 +1953,7 @@ def _demo_metric_definitions() -> list[tuple[str, MetricDefinition]]:
                 "paid_revenue - refund_amount",
                 ["paid_revenue", "refund_amount"],
                 description="实收金额减去退款金额，净收入口径",
+                synonyms=["净收入", "净销售额", "销售额"],
                 unit="元",
                 precision=2,
             ),
@@ -1923,6 +1966,7 @@ def _demo_metric_definitions() -> list[tuple[str, MetricDefinition]]:
                 "gross_item_amount_cents / 100.0",
                 MetricAggregation.SUM,
                 description="有效订单的商品标价成交总额，未扣优惠",
+                synonyms=["gmv", "销售额", "成交额", "订单金额"],
                 owner="经营分析组",
                 unit="元",
                 currency="CNY",
@@ -1938,6 +1982,7 @@ def _demo_metric_definitions() -> list[tuple[str, MetricDefinition]]:
                 "order_id",
                 MetricAggregation.COUNT_DISTINCT,
                 description="所有进入统计口径的订单去重数量",
+                synonyms=["下单订单数", "订单数", "订单量", "order count"],
                 owner="经营分析组",
                 unit="单",
                 precision=0,
@@ -1951,6 +1996,7 @@ def _demo_metric_definitions() -> list[tuple[str, MetricDefinition]]:
                 "order_id",
                 MetricAggregation.COUNT_DISTINCT,
                 description="完成或退款订单的去重数量",
+                synonyms=["有效订单数", "成交订单", "订单量"],
                 owner="经营分析组",
                 unit="单",
                 precision=0,

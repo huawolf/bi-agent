@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from bi_contracts.query import MetricFilterExpr, QueryMode
+from bi_contracts.query import CorrectionRecord, MetricFilterExpr, QueryMode
 from bi_contracts.retrieval import RetrieverEntityType
 from bi_contracts.semantic import FilterExpr
 
@@ -75,16 +75,6 @@ class Ambiguity(BaseModel):
     slot: str
     candidate_ids: list[str] = Field(min_length=1)
     message: str
-
-
-class CorrectionRecord(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    rule_id: str
-    rule_version: str = "1"
-    before: object | None = None
-    after: object | None = None
-    reason: str
 
 
 class SemanticParseRequest(BaseModel):

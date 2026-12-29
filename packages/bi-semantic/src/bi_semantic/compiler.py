@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from typing import cast
+from zoneinfo import ZoneInfo
 
 from bi_contracts import (
     BiAgentError,
@@ -18,15 +19,18 @@ from bi_contracts import (
     MetricVersion,
     MetricVersionCitation,
     OrderDirection,
+    QueryMode,
     QuerySpec,
     SemanticModelVersion,
     TimeGrain,
     UnsupportedCapabilityError,
+    distribution_share_name,
 )
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
 from bi_semantic.catalog import SemanticCatalog
+from bi_semantic.validator import SemanticCorrector, SemanticValidator
 
 
 class SemanticCompiler:
@@ -35,12 +39,13 @@ class SemanticCompiler:
     def __init__(self, catalog: SemanticCatalog, dialect: str = "duckdb") -> None:
         self._catalog = catalog
         self._dialect = dialect
+        self._corrector = SemanticCorrector()
+        self._validator = SemanticValidator(catalog)
 
     def compile(self, spec: QuerySpec) -> CompiledQuery:
-        if len(spec.model_ids) != 1:
-            raise UnsupportedCapabilityError(
-                "Current compiler accepts exactly one semantic model per query"
-            )
+        correction = self._corrector.correct(spec)
+        spec = correction.spec
+        self._validator.validate(spec)
         model_ref = spec.model_ids[0]
         model = self._catalog.get_model(model_ref.model_id, model_ref.version)
         dimensions: dict[str, DimensionDefinition] = {}
@@ -51,19 +56,10 @@ class SemanticCompiler:
         selected_dimensions: list[tuple[DimensionSelection, exp.Expression]] = []
         for selection in spec.dimensions:
             dimension = dimensions.get(selection.name)
-            if dimension is None:
-                raise BiAgentError(
-                    "dimension_not_found",
-                    f"Dimension {selection.name} does not exist in "
-                    f"{model.definition.model_id}",
-                )
+            if dimension is None:  # Validated before AST construction.
+                raise AssertionError("validated dimension disappeared")
             expression = self._parse_trusted_expression(dimension.expression)
             if selection.grain is not None:
-                if dimension.data_type not in {DataType.DATE, DataType.DATETIME}:
-                    raise BiAgentError(
-                        "time_grain_not_applicable",
-                        f"Dimension {selection.name} is not a date or datetime",
-                    )
                 expression = self._date_trunc(expression, selection.grain)
             selected_dimensions.append((selection, expression))
         selected_dimension_expressions = {
@@ -75,21 +71,7 @@ class SemanticCompiler:
         metric_expressions: list[exp.Expression] = []
         for metric_ref in spec.metrics:
             metric = self._catalog.get_metric(metric_ref.metric_id, metric_ref.version)
-            if metric.definition.model_id != model.definition.model_id:
-                raise BiAgentError(
-                    "metric_model_mismatch",
-                    f"Metric {metric.metric_id} does not belong to semantic model "
-                    f"{model.definition.model_id}",
-                )
             metric_versions.append(metric)
-            selected_dimension_names = {
-                dimensions[selection.name].name for selection in spec.dimensions
-            }
-            self._validate_composite_shapes(
-                metric,
-                selected_dimension_names,
-                model,
-            )
             metric_expressions.append(
                 self._compile_metric(
                     metric,
@@ -99,32 +81,6 @@ class SemanticCompiler:
                     selected_dimension_expressions=selected_dimension_expressions,
                 )
             )
-
-        for metric in metric_versions:
-            for selection in spec.dimensions:
-                selected_dimension = dimensions[selection.name]
-                dimension_name = selected_dimension.name
-                if (
-                    metric.definition.supported_dimensions
-                    and dimension_name not in metric.definition.supported_dimensions
-                ) or dimension_name in metric.definition.excluded_dimensions:
-                    raise BiAgentError(
-                        "metric_dimension_incompatible",
-                        f"Metric {metric.metric_id} cannot be grouped by "
-                        f"dimension {dimension_name}",
-                    )
-            for filter_item in spec.filters:
-                filter_dimension = dimensions[filter_item.field]
-                filter_name = filter_dimension.name
-                if (
-                    metric.definition.supported_dimensions
-                    and filter_name not in metric.definition.supported_dimensions
-                ) or filter_name in metric.definition.excluded_dimensions:
-                    raise BiAgentError(
-                        "metric_dimension_incompatible",
-                        f"Metric {metric.metric_id} cannot be filtered by "
-                        f"dimension {filter_name}",
-                    )
 
         select_expressions: list[exp.Expression] = []
         group_expressions: list[exp.Expression] = []
@@ -144,6 +100,15 @@ class SemanticCompiler:
                 expression.copy().as_(metric.metric_id, quoted=False)
             )
             output_names.add(metric.metric_id)
+            if spec.query_mode is QueryMode.DISTRIBUTION:
+                share_name = distribution_share_name(metric.metric_id)
+                select_expressions.append(
+                    self._distribution_share(expression).as_(
+                        share_name,
+                        quoted=False,
+                    )
+                )
+                output_names.add(share_name)
 
         table = exp.Table(
             this=exp.to_identifier(model.definition.table_name),
@@ -206,6 +171,7 @@ class SemanticCompiler:
                 )
                 for metric in metric_versions
             ],
+            corrections=correction.corrections,
             warnings=[],
         )
 
@@ -255,6 +221,16 @@ class SemanticCompiler:
                 "ordering support"
             )
         return self._compile_atomic_metric(definition, dimensions)
+
+    @staticmethod
+    def _distribution_share(metric_expression: exp.Expression) -> exp.Expression:
+        """Return metric / SUM(metric) over the complete grouped result set."""
+
+        total = exp.Window(this=exp.Sum(this=metric_expression.copy()))
+        return exp.Div(
+            this=exp.Paren(this=metric_expression.copy()),
+            expression=exp.Nullif(this=total, expression=exp.Literal.number(0)),
+        )
 
     def _compile_derived_metric(
         self,
@@ -488,29 +464,6 @@ class SemanticCompiler:
             selected_dimension_expressions=selected_dimension_expressions,
         )
 
-    @staticmethod
-    def _validate_composite_shapes(
-        metric: MetricVersion,
-        selected_dimensions: set[str],
-        model: SemanticModelVersion,
-    ) -> None:
-        definition = metric.definition
-        if definition.metric_type is not MetricType.CUMULATIVE:
-            return
-        time_dimension = (
-            definition.cumulative_time_dimension
-            or definition.time_dimension
-            or model.definition.default_time_dimension
-        )
-        required = {time_dimension, *definition.cumulative_partition_dimensions}
-        missing = required - selected_dimensions
-        if missing:
-            raise BiAgentError(
-                "cumulative_dimension_required",
-                "Cumulative metric query must select dimensions: "
-                + ", ".join(sorted(missing)),
-            )
-
     def _compile_atomic_metric(
         self,
         definition: MetricDefinition,
@@ -602,12 +555,18 @@ class SemanticCompiler:
             exp.GTE(
                 this=field.copy(),
                 expression=self._temporal_literal(
-                    time_range.start, dimension.data_type
+                    time_range.start,
+                    dimension.data_type,
+                    time_range.timezone,
                 ),
             ),
             exp.LT(
                 this=field.copy(),
-                expression=self._temporal_literal(time_range.end, dimension.data_type),
+                expression=self._temporal_literal(
+                    time_range.end,
+                    dimension.data_type,
+                    time_range.timezone,
+                ),
             ),
             copy=False,
         )
@@ -742,11 +701,17 @@ class SemanticCompiler:
         self,
         value: datetime,
         data_type: DataType,
+        timezone: str,
     ) -> exp.Expression:
-        sql_type = "DATE" if data_type is DataType.DATE else "TIMESTAMPTZ"
+        if data_type is DataType.DATE:
+            local_date = value.astimezone(ZoneInfo(timezone)).date().isoformat()
+            return exp.Cast(
+                this=exp.Literal.string(local_date),
+                to=exp.DataType.build("DATE"),
+            )
         return exp.Cast(
             this=exp.Literal.string(value.isoformat()),
-            to=exp.DataType.build(sql_type),
+            to=exp.DataType.build("TIMESTAMPTZ"),
         )
 
     def _literal(self, value: object) -> exp.Expression:

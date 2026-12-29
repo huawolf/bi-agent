@@ -11,10 +11,12 @@ import type {
   CustomDashboardSummary,
   DashboardDraft,
   DashboardVersion,
+  DashboardWidget,
   DataAccessGrant,
   DataProductVersion,
   DataSource,
   EffectiveAccessSummary,
+  EmbeddingSettings,
   KnowledgeDocument,
   LineageGraph,
   LlmSettings,
@@ -189,6 +191,14 @@ export function getDashboard(dashboardId: string): Promise<DashboardVersion> {
   return jsonRequest<DashboardVersion>(`/api/v1/dashboards/${dashboardId}`);
 }
 
+export function getDashboardDraft(
+  dashboardId: string,
+): Promise<DashboardDraft> {
+  return jsonRequest<DashboardDraft>(
+    `/api/v1/dashboards/${dashboardId}/draft`,
+  );
+}
+
 export function getCustomDashboards(): Promise<CustomDashboardSummary[]> {
   return jsonRequest<CustomDashboardSummary[]>("/api/v1/custom-dashboards");
 }
@@ -199,6 +209,12 @@ export function getCustomDashboard(
   return jsonRequest<CustomDashboardDetail>(
     `/api/v1/custom-dashboards/${dashboardId}`,
   );
+}
+
+export function deleteCustomDashboard(dashboardId: string): Promise<void> {
+  return jsonRequest<void>(`/api/v1/custom-dashboards/${dashboardId}`, {
+    method: "DELETE",
+  });
 }
 
 export function getPersonalDashboardSettings(): Promise<PersonalDashboardSettings> {
@@ -224,7 +240,9 @@ export function createDashboard(payload: {
   visibility: "private" | "restricted" | "tenant";
   audiences?: Array<{ subject_type: "user" | "group"; subject_id: string }>;
   widgets: Array<{
-    view_id: string;
+    view_id?: string | null;
+    query_spec?: QuerySpec | null;
+    chart_spec?: DashboardWidget["chart_spec"];
     title?: string | null;
     column: number;
     row: number;
@@ -247,7 +265,9 @@ export function updateDashboardDraft(
     visibility?: "private" | "restricted" | "tenant";
     audiences?: Array<{ subject_type: "user" | "group"; subject_id: string }>;
     widgets?: Array<{
-      view_id: string;
+      view_id?: string | null;
+      query_spec?: QuerySpec | null;
+      chart_spec?: DashboardWidget["chart_spec"];
       title?: string | null;
       column: number;
       row: number;
@@ -360,6 +380,26 @@ export function updateLlmSettings(payload: {
   });
 }
 
+export function getEmbeddingSettings(): Promise<EmbeddingSettings> {
+  return jsonRequest<EmbeddingSettings>("/api/v1/admin/settings/embedding");
+}
+
+export function updateEmbeddingSettings(payload: {
+  endpoint?: string;
+  model?: string;
+  revision?: string;
+  dimension: number;
+  timeout_seconds: number;
+  batch_size: number;
+  max_concurrency: number;
+  enabled: boolean;
+}): Promise<EmbeddingSettings> {
+  return jsonRequest<EmbeddingSettings>("/api/v1/admin/settings/embedding", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function getProducts(): Promise<DataProductVersion[]> {
   return jsonRequest<DataProductVersion[]>("/api/v1/products");
 }
@@ -439,6 +479,10 @@ export async function streamChat(
   input: {
     message: string;
     conversation_id?: string;
+    conversation_action?: "auto" | "answer" | "new_question" | "reset";
+    question_id?: string;
+    answers?: Record<string, string>;
+    state_revision?: number;
     query_spec?: QuerySpec;
     save_to_workspace?: boolean;
     mode?: "auto" | "query" | "knowledge" | "analysis" | "report";

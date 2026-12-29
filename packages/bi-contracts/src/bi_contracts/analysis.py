@@ -6,7 +6,12 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict, Field
 
 from bi_contracts.agent import Evidence
-from bi_contracts.query import DimensionSelection, MetricVersionCitation, TimeRange
+from bi_contracts.query import (
+    CorrectionRecord,
+    DimensionSelection,
+    MetricVersionCitation,
+    TimeRange,
+)
 from bi_contracts.semantic import FilterExpr, Identifier
 
 
@@ -34,6 +39,7 @@ class CompiledSqlSnapshot(BaseModel):
     sql: str
     parameters: dict[str, object] = Field(default_factory=dict)
     metric_versions: list[MetricVersionCitation] = Field(default_factory=list)
+    corrections: list[CorrectionRecord] = Field(default_factory=list)
     compiled_at: datetime
 
 

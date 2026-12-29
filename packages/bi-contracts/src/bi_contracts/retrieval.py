@@ -8,6 +8,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from bi_contracts.query import OrderDirection, QueryMode, TimeGrain
+
 
 class RetrieverEntityType(str, Enum):
     """Entity kinds produced by semantic, value, and knowledge retrievers."""
@@ -300,6 +302,13 @@ class CandidateSelection(BaseModel):
     entity_type: RetrieverEntityType | None = None
 
 
+class ConversationOperation(str, Enum):
+    """Whether the current question starts or refines a query turn."""
+
+    NEW_QUERY = "new_query"
+    REFINE_QUERY = "refine_query"
+
+
 class CandidateJudgment(BaseModel):
     """Validated candidate interpretation returned by an LLM judge."""
 
@@ -308,6 +317,14 @@ class CandidateJudgment(BaseModel):
     selections: list[CandidateSelection] = Field(default_factory=list)
     ambiguous_groups: list[list[str]] = Field(default_factory=list)
     missing_slots: list[str] = Field(default_factory=list)
+    unresolved_terms: list[str] = Field(default_factory=list)
+    conversation_operation: ConversationOperation | None = None
+    query_mode: QueryMode | None = None
+    time_grain: TimeGrain | None = None
+    ranking_direction: OrderDirection | None = None
+    ranking_limit: int | None = Field(default=None, ge=1, le=1000)
+    clear_dimensions: bool | None = None
+    clear_filters: bool | None = None
     clarification: str | None = None
     judgment: str = ""
 
@@ -316,3 +333,53 @@ class CandidateJudgment(BaseModel):
         if any(not group for group in self.ambiguous_groups):
             raise ValueError("ambiguous groups must contain candidate ids")
         return self
+
+
+class SchemaCandidateRef(BaseModel):
+    """A version-pinned reference used by deterministic schema mapping."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entity_type: RetrieverEntityType
+    entity_id: str = Field(min_length=1)
+    version: int | None = Field(default=None, ge=1)
+
+
+class SchemaEntityMatch(BaseModel):
+    """An exact or Unicode/case-normalized business term match in the question."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mention: str = Field(min_length=1)
+    normalized_mention: str = Field(min_length=1)
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    strictness: str = Field(pattern=r"^(strict|normalized)$")
+    slot: str | None = None
+    candidates: list[SchemaCandidateRef] = Field(min_length=1)
+
+
+class SchemaAmbiguityGroup(BaseModel):
+    """Multiple authoritative candidates for the same deterministic mention."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mention: str = Field(min_length=1)
+    normalized_mention: str = Field(min_length=1)
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    slot: str | None = None
+    entity_type: RetrieverEntityType | None = None
+    candidates: list[SchemaCandidateRef] = Field(min_length=2)
+
+
+class SchemaMappingResult(BaseModel):
+    """Deterministic business-term matches that constrain the LLM judge."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mapping_version: str = "deterministic-schema-mapping:v1"
+    matches: list[SchemaEntityMatch] = Field(default_factory=list)
+    ambiguity_groups: list[SchemaAmbiguityGroup] = Field(default_factory=list)
+    explicit_model_ids: list[str] = Field(default_factory=list)
+    inferred_model_ids: list[str] = Field(default_factory=list)

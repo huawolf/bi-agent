@@ -91,12 +91,15 @@ export default function DashboardsPage() {
     setError(undefined);
     try {
       const dashboard = await getCustomDashboard(dashboardId);
-      const allowedWidgets = dashboard.widgets.filter(
-        (item) => item.allowed && item.query_spec,
-      );
+      const allowedWidgets = dashboard.widgets
+        .map((item, index) => ({
+          item,
+          key: widgetResultKey(item.widget, index),
+        }))
+        .filter(({ item }) => item.allowed && item.query_spec);
       const entries = await Promise.all(
-        allowedWidgets.map(async (item) => [
-          item.widget.view_id,
+        allowedWidgets.map(async ({ item, key }) => [
+          key,
           await runQuery(item.query_spec!),
         ] as const),
       );
@@ -319,13 +322,17 @@ export default function DashboardsPage() {
               )}
             </div>
             <div className="custom-board-grid dashboard-board-grid">
-              {detail.widgets.map((item) => {
-                const result = results[item.widget.view_id];
+              {detail.widgets.map((item, index) => {
+                const resultKey = widgetResultKey(item.widget, index);
+                const result = results[resultKey];
                 return (
                   <article
                     className={`custom-widget-card${item.allowed ? "" : " locked"}`}
-                    key={`${detail.dashboard.dashboard_id}-${item.widget.view_id}`}
-                    style={{ gridColumn: `span ${Math.max(4, item.widget.width)}` }}
+                    key={`${detail.dashboard.dashboard_id}-${resultKey}`}
+                    style={{
+                      gridColumn: `${item.widget.column + 1} / span ${Math.max(4, item.widget.width)}`,
+                      minHeight: `${Math.max(260, item.widget.height * 52)}px`,
+                    }}
                   >
                     {item.allowed && item.chart_spec && result ? (
                       <>
@@ -340,6 +347,7 @@ export default function DashboardsPage() {
                         </div>
                         <ChartRenderer
                           chart={item.chart_spec}
+                          columns={result.columns}
                           compact
                           rows={result.rows}
                         />
@@ -605,5 +613,16 @@ function robotIcon(capability: Robot["definition"]["capability"]) {
 function capabilityLabel(capability: Robot["definition"]["capability"]) {
   const labels = { query: "数据查询", analysis: "归因分析", report: "报告生成", knowledge: "知识问答" };
   return labels[capability];
+}
+
+function widgetResultKey(
+  widget: {
+    view_id?: string | null;
+    chart_spec?: { title: string } | null;
+    title?: string | null;
+  },
+  index: number,
+): string {
+  return widget.view_id || `${widget.title || widget.chart_spec?.title}-${index}`;
 }
 

@@ -9,8 +9,22 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from bi_contracts import LlmSettings, LlmSettingsUpdateRequest
-from sqlalchemy import Boolean, Column, DateTime, Float, MetaData, String, Table
+from bi_contracts import (
+    EmbeddingSettings,
+    EmbeddingSettingsUpdateRequest,
+    LlmSettings,
+    LlmSettingsUpdateRequest,
+)
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    Integer,
+    MetaData,
+    String,
+    Table,
+)
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -30,6 +44,22 @@ llm_settings = Table(
     Column("updated_by", String(320)),
 )
 
+embedding_settings = Table(
+    "embedding_settings",
+    metadata,
+    Column("tenant_id", String(128), primary_key=True),
+    Column("endpoint", String(2048)),
+    Column("model", String(256)),
+    Column("revision", String(256)),
+    Column("dimension", Integer, nullable=False),
+    Column("timeout_seconds", Float, nullable=False),
+    Column("batch_size", Integer, nullable=False),
+    Column("max_concurrency", Integer, nullable=False),
+    Column("enabled", Boolean, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("updated_by", String(320)),
+)
+
 
 @dataclass(frozen=True)
 class LlmConnection:
@@ -37,6 +67,17 @@ class LlmConnection:
     model: str
     api_key: str | None
     timeout_seconds: float
+
+
+@dataclass(frozen=True)
+class EmbeddingConnection:
+    endpoint: str
+    model: str
+    revision: str
+    dimension: int
+    timeout_seconds: float
+    batch_size: int
+    max_concurrency: int
 
 
 class PlatformSettingsService:
@@ -149,6 +190,123 @@ class PlatformSettingsService:
             model=settings.model,
             api_key=api_key,
             timeout_seconds=settings.timeout_seconds,
+        )
+
+    def get_embedding(
+        self,
+        tenant_id: str,
+        *,
+        fallback: EmbeddingSettings | None = None,
+    ) -> EmbeddingSettings:
+        with Session(self._engine) as session:
+            row = (
+                session.execute(
+                    embedding_settings.select().where(
+                        embedding_settings.c.tenant_id == tenant_id
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if row is None:
+            if fallback is None:
+                return EmbeddingSettings(tenant_id=tenant_id)
+            return fallback.model_copy(update={"tenant_id": tenant_id})
+        return EmbeddingSettings(
+            tenant_id=str(row["tenant_id"]),
+            endpoint=row["endpoint"],
+            model=row["model"],
+            revision=row["revision"],
+            dimension=int(row["dimension"]),
+            timeout_seconds=float(row["timeout_seconds"]),
+            batch_size=int(row["batch_size"]),
+            max_concurrency=int(row["max_concurrency"]),
+            enabled=bool(row["enabled"]),
+            updated_at=row["updated_at"],
+            updated_by=row["updated_by"],
+        )
+
+    def update_embedding(
+        self,
+        tenant_id: str,
+        request: EmbeddingSettingsUpdateRequest,
+        *,
+        updated_by: str,
+        fallback: EmbeddingSettings | None = None,
+    ) -> EmbeddingSettings:
+        existing = self.get_embedding(tenant_id, fallback=fallback)
+        now = datetime.now(timezone.utc)
+        values = {
+            "tenant_id": tenant_id,
+            "endpoint": (
+                request.endpoint if request.endpoint is not None else existing.endpoint
+            ),
+            "model": request.model if request.model is not None else existing.model,
+            "revision": (
+                request.revision if request.revision is not None else existing.revision
+            ),
+            "dimension": (
+                request.dimension
+                if request.dimension is not None
+                else existing.dimension
+            ),
+            "timeout_seconds": (
+                request.timeout_seconds
+                if request.timeout_seconds is not None
+                else existing.timeout_seconds
+            ),
+            "batch_size": (
+                request.batch_size
+                if request.batch_size is not None
+                else existing.batch_size
+            ),
+            "max_concurrency": (
+                request.max_concurrency
+                if request.max_concurrency is not None
+                else existing.max_concurrency
+            ),
+            "enabled": (
+                request.enabled if request.enabled is not None else existing.enabled
+            ),
+            "updated_at": now,
+            "updated_by": updated_by,
+        }
+        with Session(self._engine) as session:
+            if existing.updated_at is None:
+                session.execute(embedding_settings.insert().values(**values))
+            else:
+                session.execute(
+                    embedding_settings.update()
+                    .where(embedding_settings.c.tenant_id == tenant_id)
+                    .values(**values)
+                )
+            session.commit()
+        return self.get_embedding(tenant_id)
+
+    def get_embedding_connection(
+        self,
+        tenant_id: str,
+        *,
+        fallback: EmbeddingConnection | None = None,
+    ) -> EmbeddingConnection | None:
+        settings = self.get_embedding(tenant_id)
+        if settings.updated_at is None:
+            return fallback
+        if (
+            not settings.enabled
+            or not settings.endpoint
+            or not settings.model
+            or not settings.revision
+        ):
+            return None
+        return EmbeddingConnection(
+            endpoint=settings.endpoint,
+            model=settings.model,
+            revision=settings.revision,
+            dimension=settings.dimension,
+            timeout_seconds=settings.timeout_seconds,
+            batch_size=settings.batch_size,
+            max_concurrency=settings.max_concurrency,
         )
 
     def _get_cipher(self, tenant_id: str) -> str | None:

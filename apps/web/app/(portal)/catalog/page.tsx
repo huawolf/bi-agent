@@ -18,6 +18,7 @@ import type {
 } from "@/lib/types";
 
 import { Icon } from "@/components/icons";
+import { LineageExplorer } from "@/components/lineage-explorer";
 import { InlineError, PageHeader, PageLoading } from "@/components/page-header";
 
 type CatalogTab = "schema" | "semantic" | "lineage";
@@ -250,11 +251,10 @@ export default function CatalogPage() {
         </section>
       ) : null}
 
-      {tab === "lineage" ? <LineageView graph={lineage} /> : null}
+      {tab === "lineage" ? <LineageExplorer graph={lineage} /> : null}
     </div>
   );
 }
-
 function SchemaTable({ table }: { table: CatalogTable }) {
   return (
     <>
@@ -287,73 +287,6 @@ function SchemaTable({ table }: { table: CatalogTable }) {
   );
 }
 
-function LineageView({ graph }: { graph: LineageGraph }) {
-  const groups = useMemo(() => {
-    const order = ["datasource", "table", "semantic_model", "metric", "chart", "dashboard", "report", "data_product", "robot", "transformation"];
-    const labels: Record<string, string> = {
-      datasource: "数据源",
-      table: "数据表",
-      semantic_model: "语义模型",
-      metric: "指标",
-      chart: "图表",
-      dashboard: "看板",
-      report: "报告",
-      data_product: "数据产品",
-      robot: "数字 Agent",
-      transformation: "转换模型",
-    };
-    return order
-      .map((type) => ({ type, label: labels[type], nodes: graph.nodes.filter((node) => node.node_type === type) }))
-      .filter((group) => group.nodes.length);
-  }, [graph]);
-
-  return (
-    <section className="lineage-panel">
-      <div className="card-heading compact-heading">
-        <div>
-          <span className="section-kicker">END-TO-END LINEAGE</span>
-          <h2>资产加工链路</h2>
-        </div>
-        <span className="count-badge">{graph.edges.length} 条关系</span>
-      </div>
-      <div className="lineage-groups">
-        {groups.map((group, index) => (
-          <div className="lineage-group" key={group.type}>
-            <div className="lineage-stage-heading">
-              <span>{String(index + 1).padStart(2, "0")}</span>
-              <strong>{group.label}</strong>
-              <small>{group.nodes.length}</small>
-            </div>
-            <div className="lineage-node-list">
-              {group.nodes.map((node) => (
-                <article key={node.node_id}>
-                  <span className={`lineage-node-icon ${node.node_type}`}>
-                    <Icon name={lineageIcon(node.node_type)} size={16} />
-                  </span>
-                  <div>
-                    <strong>{node.name}</strong>
-                    <code>{node.node_id}</code>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="lineage-edge-summary">
-        {graph.edges.slice(0, 8).map((edge, index) => (
-          <div key={`${edge.source_id}-${edge.target_id}-${index}`}>
-            <code>{edge.source_id}</code>
-            <Icon name="arrow" size={14} />
-            <code>{edge.target_id}</code>
-            <span>{edge.evidence_type}</span>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
 function CatalogStat({
   icon,
   label,
@@ -374,19 +307,4 @@ function CatalogStat({
       </div>
     </article>
   );
-}
-
-function lineageIcon(type: string): "database" | "table" | "product" | "metrics" | "chart" | "dashboard" | "report" | "robot" | "refresh" {
-  const icons: Record<string, "database" | "table" | "product" | "metrics" | "chart" | "dashboard" | "report" | "robot" | "refresh"> = {
-    datasource: "database",
-    table: "table",
-    semantic_model: "product",
-    metric: "metrics",
-    chart: "chart",
-    dashboard: "dashboard",
-    report: "report",
-    robot: "robot",
-    transformation: "refresh",
-  };
-  return icons[type] ?? "product";
 }

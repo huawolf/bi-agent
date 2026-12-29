@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class LineageNodeType(str, Enum):
     DATASOURCE = "datasource"
     TABLE = "table"
+    FIELD = "field"
     SEMANTIC_MODEL = "semantic_model"
     METRIC = "metric"
     TRANSFORMATION = "transformation"

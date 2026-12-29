@@ -97,3 +97,35 @@ class PersonalDashboardSettingsService:
             configured=True,
             updated_at=updated_at,
         )
+
+    def remove_dashboard(self, dashboard_id: str, *, tenant_id: str) -> None:
+        """Remove a deleted dashboard from every user's display choices."""
+        updated_at = datetime.now(timezone.utc)
+        with Session(self.engine) as session:
+            rows = (
+                session.execute(
+                    personal_dashboard_settings.select().where(
+                        personal_dashboard_settings.c.tenant_id == tenant_id
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            for row in rows:
+                dashboard_ids = list(row["dashboard_ids"])
+                if dashboard_id not in dashboard_ids:
+                    continue
+                session.execute(
+                    personal_dashboard_settings.update()
+                    .where(
+                        (personal_dashboard_settings.c.tenant_id == tenant_id)
+                        & (personal_dashboard_settings.c.user_id == row["user_id"])
+                    )
+                    .values(
+                        dashboard_ids=[
+                            item for item in dashboard_ids if item != dashboard_id
+                        ],
+                        updated_at=updated_at,
+                    )
+                )
+            session.commit()

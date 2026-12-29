@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bi_contracts.analysis import ComparisonRequest, CompiledSqlSnapshot
 from bi_contracts.governance import AccessRequirement
@@ -14,12 +14,85 @@ from bi_contracts.visual import ChartSpec
 
 
 class DashboardWidget(BaseModel):
-    view_id: str
+    model_config = ConfigDict(extra="forbid")
+
+    view_id: str | None = Field(default=None, min_length=1, max_length=128)
+    query_spec: QuerySpec | None = None
+    chart_spec: ChartSpec | None = None
     title: str | None = None
     column: int = Field(default=0, ge=0, le=11)
     row: int = Field(default=0, ge=0)
     width: int = Field(default=6, ge=1, le=12)
     height: int = Field(default=4, ge=1, le=24)
+
+    @model_validator(mode="after")
+    def validate_definition(self) -> "DashboardWidget":
+        has_inline_fields = self.query_spec is not None or self.chart_spec is not None
+        if self.view_id is not None and has_inline_fields:
+            raise ValueError(
+                "a dashboard widget cannot reference both a view and an inline query"
+            )
+        if self.view_id is None and not has_inline_fields:
+            raise ValueError(
+                "a dashboard widget requires a view_id or query_spec and chart_spec"
+            )
+        if self.view_id is None and (
+            self.query_spec is None or self.chart_spec is None
+        ):
+            raise ValueError(
+                "inline dashboard widgets require both query_spec and chart_spec"
+            )
+        if self.view_id is None:
+            assert self.query_spec is not None
+            assert self.chart_spec is not None
+            if any(item.version is None for item in self.query_spec.model_ids):
+                raise ValueError(
+                    "inline dashboard queries must pin semantic model versions"
+                )
+            if any(item.version is None for item in self.query_spec.metrics):
+                raise ValueError("inline dashboard queries must pin metric versions")
+
+            metric_ids = {item.metric_id for item in self.query_spec.metrics}
+            dimension_names = {item.output_name for item in self.query_spec.dimensions}
+            if not set(self.chart_spec.encoding.y).issubset(metric_ids):
+                raise ValueError("chart y fields must reference selected metrics")
+            if (
+                self.chart_spec.encoding.x is not None
+                and self.chart_spec.encoding.x not in metric_ids | dimension_names
+            ):
+                raise ValueError(
+                    "chart x field must reference a selected metric or dimension"
+                )
+            if (
+                self.chart_spec.encoding.color is not None
+                and self.chart_spec.encoding.color not in dimension_names
+            ):
+                raise ValueError(
+                    "chart color field must reference a selected dimension"
+                )
+            chart_type = self.chart_spec.chart_type.value
+            if chart_type == "metric_card" and (
+                self.query_spec.dimensions or self.chart_spec.encoding.x is not None
+            ):
+                raise ValueError(
+                    "metric cards must aggregate one metric without dimensions"
+                )
+            if chart_type == "scatter" and (
+                self.chart_spec.encoding.x not in metric_ids
+                or self.chart_spec.encoding.x in self.chart_spec.encoding.y
+                or len(self.chart_spec.encoding.y) != 1
+            ):
+                raise ValueError(
+                    "scatter charts require one y metric and a separate x metric"
+                )
+            if chart_type in {"pie", "funnel"} and (
+                len(self.chart_spec.encoding.y) != 1
+                or self.chart_spec.encoding.x not in dimension_names
+            ):
+                raise ValueError(
+                    "pie and funnel charts require one y metric and an x dimension"
+                )
+        return self
 
 
 class DashboardVisibility(str, Enum):

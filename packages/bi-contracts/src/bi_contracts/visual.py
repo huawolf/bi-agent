@@ -23,6 +23,9 @@ class ChartType(str, Enum):
     LINE = "line"
     PIE = "pie"
     METRIC_CARD = "metric_card"
+    TABLE = "table"
+    SCATTER = "scatter"
+    FUNNEL = "funnel"
 
 
 class ChartEncoding(BaseModel):

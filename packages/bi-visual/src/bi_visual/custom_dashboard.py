@@ -1,5 +1,6 @@
 """Viewer-aware custom dashboard manifests computed in one authorization batch."""
 
+from dataclasses import dataclass
 from typing import Protocol
 
 from bi_contracts import (
@@ -8,6 +9,8 @@ from bi_contracts import (
     AccessRequirement,
     AccessSubjectType,
     BiAgentError,
+    ChartSpec,
+    ConflictError,
     CustomDashboardDetail,
     CustomDashboardSummary,
     DashboardAudience,
@@ -25,6 +28,13 @@ from bi_contracts import (
 
 from bi_visual.dashboard import DashboardService
 from bi_visual.service import SavedViewService
+
+
+@dataclass(frozen=True)
+class _WidgetDefinition:
+    view_name: str
+    query_spec: QuerySpec
+    chart_spec: ChartSpec
 
 
 class AccessController(Protocol):
@@ -111,6 +121,25 @@ class CustomDashboardService:
             )
         return self._build_details([dashboard], principal)[0]
 
+    def delete_for(self, dashboard_id: str, principal: Principal) -> None:
+        """Delete one published dashboard when the caller owns or administers it."""
+        draft = self._dashboards.get_draft(
+            dashboard_id,
+            tenant_id=principal.tenant_id,
+        )
+        if draft.latest_published_version is None:
+            raise ConflictError(
+                "dashboard_not_published",
+                "Only published dashboards can be deleted",
+            )
+        if not (principal.is_admin or draft.owner == principal.user_id):
+            raise BiAgentError(
+                "dashboard_delete_denied",
+                "Only the dashboard owner or an administrator can delete it",
+                status_code=403,
+            )
+        self._dashboards.delete(dashboard_id, tenant_id=principal.tenant_id)
+
     def _build_details(
         self,
         dashboards: list[DashboardVersion],
@@ -118,22 +147,17 @@ class CustomDashboardService:
     ) -> list[CustomDashboardDetail]:
         view_index: dict[str, SavedView | None] = {}
         all_requirements: list[AccessRequirement] = []
-        dashboard_views: dict[str, list[SavedView | None]] = {}
+        dashboard_definitions: dict[str, list[_WidgetDefinition | None]] = {}
         for dashboard in dashboards:
-            items: list[SavedView | None] = []
+            items: list[_WidgetDefinition | None] = []
             for widget in dashboard.widgets:
-                if widget.view_id not in view_index:
-                    try:
-                        view_index[widget.view_id] = self._views.get(widget.view_id)
-                    except NotFoundError:
-                        view_index[widget.view_id] = None
-                view = view_index[widget.view_id]
-                items.append(view)
-                if view is not None:
+                definition = self._resolve_definition(widget, view_index)
+                items.append(definition)
+                if definition is not None:
                     all_requirements.extend(
-                        self._access.requirements_for_query(view.query_spec)
+                        self._access.requirements_for_query(definition.query_spec)
                     )
-            dashboard_views[dashboard.dashboard_id] = items
+            dashboard_definitions[dashboard.dashboard_id] = items
 
         decisions = self._access.check_access(principal, all_requirements)
         decision_index = {
@@ -148,12 +172,14 @@ class CustomDashboardService:
         result: list[CustomDashboardDetail] = []
         for dashboard in dashboards:
             widget_access: list[DashboardWidgetAccess] = []
-            for widget, view in zip(
+            for widget, definition in zip(
                 dashboard.widgets,
-                dashboard_views[dashboard.dashboard_id],
+                dashboard_definitions[dashboard.dashboard_id],
                 strict=True,
             ):
-                widget_access.append(self._widget_access(widget, view, decision_index))
+                widget_access.append(
+                    self._widget_access(widget, definition, decision_index)
+                )
             result.append(
                 CustomDashboardDetail(
                     dashboard=dashboard,
@@ -163,21 +189,48 @@ class CustomDashboardService:
             )
         return result
 
+    def _resolve_definition(
+        self,
+        widget: DashboardWidget,
+        view_index: dict[str, SavedView | None],
+    ) -> _WidgetDefinition | None:
+        if widget.query_spec is not None and widget.chart_spec is not None:
+            return _WidgetDefinition(
+                view_name=widget.title or widget.chart_spec.title,
+                query_spec=widget.query_spec,
+                chart_spec=widget.chart_spec,
+            )
+        if widget.view_id is None:
+            return None
+        if widget.view_id not in view_index:
+            try:
+                view_index[widget.view_id] = self._views.get(widget.view_id)
+            except NotFoundError:
+                view_index[widget.view_id] = None
+        view = view_index[widget.view_id]
+        if view is None:
+            return None
+        return _WidgetDefinition(
+            view_name=view.name,
+            query_spec=view.query_spec,
+            chart_spec=view.chart_spec,
+        )
+
     def _widget_access(
         self,
         widget: DashboardWidget,
-        view: SavedView | None,
+        definition: _WidgetDefinition | None,
         decision_index: dict[
             tuple[PolicyResourceType, str, AccessCapability],
             AccessDecision,
         ],
     ) -> DashboardWidgetAccess:
-        if view is None:
+        if definition is None:
             return DashboardWidgetAccess(
                 widget=widget,
                 allowed=False,
             )
-        requirements = self._access.requirements_for_query(view.query_spec)
+        requirements = self._access.requirements_for_query(definition.query_spec)
         denied = [
             requirement
             for requirement in requirements
@@ -193,9 +246,9 @@ class CustomDashboardService:
         return DashboardWidgetAccess(
             widget=widget,
             allowed=allowed,
-            view_name=view.name if allowed else None,
-            query_spec=view.query_spec if allowed else None,
-            chart_spec=view.chart_spec if allowed else None,
+            view_name=definition.view_name if allowed else None,
+            query_spec=definition.query_spec if allowed else None,
+            chart_spec=definition.chart_spec if allowed else None,
             required_resources=requirements,
             denied_resources=denied,
         )

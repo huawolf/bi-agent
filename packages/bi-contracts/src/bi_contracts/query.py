@@ -44,6 +44,12 @@ class QueryMode(str, Enum):
     ATTRIBUTION = "attribution"
 
 
+def distribution_share_name(metric_id: str) -> str:
+    """Return the deterministic output name for a distribution share."""
+
+    return f"share_{metric_id}"
+
+
 class OrderDirection(str, Enum):
     ASC = "asc"
     DESC = "desc"
@@ -77,6 +83,18 @@ class MetricFilterExpr(BaseModel):
     metric_id: Identifier
     operator: FilterOperator = FilterOperator.GT
     value: float
+
+
+class CorrectionRecord(BaseModel):
+    """A deterministic semantic correction applied before SQL compilation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rule_id: str
+    rule_version: str = "1"
+    before: object | None = None
+    after: object | None = None
+    reason: str
 
 
 class TimeRange(BaseModel):
@@ -151,6 +169,7 @@ class CompiledQuery(BaseModel):
     parameters: dict[str, object] = Field(default_factory=dict)
     applied_metric_versions: list[MetricVersionCitation] = Field(default_factory=list)
     applied_policies: list[str] = Field(default_factory=list)
+    corrections: list[CorrectionRecord] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 

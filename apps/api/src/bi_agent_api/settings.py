@@ -32,6 +32,11 @@ class Settings:
         "http://localhost:3101",
         "http://127.0.0.1:3101",
     )
+    analytics_backend: str = "duckdb"
+    postgres_dsn: str | None = None
+    clickhouse_dsn: str | None = None
+    analytics_query_timeout_seconds: float = 30.0
+    analytics_connect_timeout_seconds: float = 10.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -39,7 +44,18 @@ class Settings:
             control_database_url=os.getenv(
                 "BI_CONTROL_DATABASE_URL", "sqlite:///./var/control.db"
             ),
+            analytics_backend=os.getenv("BI_ANALYTICS_BACKEND", "duckdb")
+            .strip()
+            .lower(),
             duckdb_path=Path(os.getenv("BI_DUCKDB_PATH", "./var/analytics.duckdb")),
+            postgres_dsn=os.getenv("BI_POSTGRES_DSN"),
+            clickhouse_dsn=os.getenv("BI_CLICKHOUSE_DSN"),
+            analytics_query_timeout_seconds=float(
+                os.getenv("BI_ANALYTICS_QUERY_TIMEOUT_SECONDS", "30")
+            ),
+            analytics_connect_timeout_seconds=float(
+                os.getenv("BI_ANALYTICS_CONNECT_TIMEOUT_SECONDS", "10")
+            ),
             bootstrap_demo=os.getenv("BI_BOOTSTRAP_DEMO", "true").lower()
             in {"1", "true", "yes"},
             host=os.getenv("BI_API_HOST", "127.0.0.1"),

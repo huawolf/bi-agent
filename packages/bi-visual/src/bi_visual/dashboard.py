@@ -391,6 +391,64 @@ class DashboardService:
             ids = [str(row[0]) for row in session.execute(statement).all()]
         return [self.get(dashboard_id) for dashboard_id in ids]
 
+    def delete(
+        self,
+        dashboard_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> None:
+        """Permanently remove a published dashboard and every stored version."""
+        with Session(self.engine) as session:
+            row = (
+                session.execute(
+                    dashboards.select().where(dashboards.c.dashboard_id == dashboard_id)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            meta = (
+                session.execute(
+                    dashboard_metadata.select().where(
+                        dashboard_metadata.c.dashboard_id == dashboard_id
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None or (
+                tenant_id is not None
+                and meta is not None
+                and str(meta["tenant_id"]) != tenant_id
+            ):
+                raise NotFoundError(
+                    "dashboard_not_found", f"Dashboard {dashboard_id} not found"
+                )
+            if row["latest_published_version"] is None:
+                raise ConflictError(
+                    "dashboard_not_published",
+                    "Only published dashboards can be deleted",
+                )
+
+            session.execute(
+                dashboard_versions.delete().where(
+                    dashboard_versions.c.dashboard_id == dashboard_id
+                )
+            )
+            session.execute(
+                dashboard_version_metadata.delete().where(
+                    dashboard_version_metadata.c.dashboard_id == dashboard_id
+                )
+            )
+            session.execute(
+                dashboard_metadata.delete().where(
+                    dashboard_metadata.c.dashboard_id == dashboard_id
+                )
+            )
+            session.execute(
+                dashboards.delete().where(dashboards.c.dashboard_id == dashboard_id)
+            )
+            session.commit()
+
     def tenant_for(self, dashboard_id: str) -> str:
         with Session(self.engine) as session:
             row = (

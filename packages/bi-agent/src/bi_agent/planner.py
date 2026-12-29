@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from bi_contracts import (
     BiAgentError,
     ComparisonRequest,
+    ConversationContext,
     DimensionSelection,
     FilterExpr,
     FilterOperator,
@@ -256,6 +257,15 @@ class QuestionPlanner(Protocol):
         question: str,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
+    ) -> QuerySpec: ...
+
+    def plan_turn(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> QuerySpec: ...
 
     def revise(
@@ -264,6 +274,7 @@ class QuestionPlanner(Protocol):
         base: QuerySpec,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> QuerySpec: ...
 
     def plan_comparison(
@@ -271,6 +282,7 @@ class QuestionPlanner(Protocol):
         question: str,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> ComparisonRequest: ...
 
 
@@ -290,8 +302,9 @@ class DeterministicQuestionPlanner:
         question: str,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> QuerySpec:
-        del principal
+        del principal, conversation_context
         normalized = question.strip().lower()
         metric_id = self._find_metric(normalized)
         model_id = self._model_for_metric(metric_id)
@@ -308,15 +321,41 @@ class DeterministicQuestionPlanner:
             limit=100,
         )
 
+    def plan_turn(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
+    ) -> QuerySpec:
+        """Plan a deterministic turn without depending on chat-layer heuristics."""
+        if (
+            conversation_context is not None
+            and conversation_context.active_query_spec is not None
+            and self._try_find_metric(question.strip().lower()) is None
+        ):
+            return self.revise(
+                question,
+                conversation_context.active_query_spec,
+                principal=principal,
+                conversation_context=conversation_context,
+            )
+        return self.plan(
+            question,
+            principal=principal,
+            conversation_context=conversation_context,
+        )
+
     def revise(
         self,
         question: str,
         base: QuerySpec,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> QuerySpec:
         """Apply a follow-up fragment to the active structured query."""
-        del principal
+        del principal, conversation_context
         normalized = question.strip().lower()
         metric_id = self._try_find_metric(normalized)
         metric_refs = (
@@ -350,9 +389,10 @@ class DeterministicQuestionPlanner:
         question: str,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> ComparisonRequest:
         """Resolve a comparison or report question into current and baseline windows."""
-        del principal
+        del principal, conversation_context
         normalized = question.strip().lower()
         metric_id = self._find_metric(normalized)
         dimensions = self._find_dimensions(normalized)

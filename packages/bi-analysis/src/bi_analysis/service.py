@@ -76,6 +76,8 @@ class AnalysisService:
         current = self._run_period(request, request.current_time_range, principal)
         baseline = self._run_period(request, request.baseline_time_range, principal)
         additive = _is_additive(metric, self._semantic_catalog, seen=set())
+        current_has_data = _has_metric_value(current, request.metric_id)
+        baseline_has_data = _has_metric_value(baseline, request.metric_id)
 
         current_map = _dimension_values(
             current,
@@ -111,8 +113,10 @@ class AnalysisService:
             baseline_total = self._run_total(
                 request, request.baseline_time_range, principal
             )
-            current_value = current_total[0]
-            baseline_value = baseline_total[0]
+            current_has_data = current_total[0] is not None
+            baseline_has_data = baseline_total[0] is not None
+            current_value = current_total[0] or 0.0
+            baseline_value = baseline_total[0] or 0.0
             evidence.extend(
                 [
                     _query_evidence(
@@ -131,14 +135,19 @@ class AnalysisService:
             )
             query_evidence_refs = [item.evidence_id for item in evidence]
 
-        delta = round(current_value - baseline_value, 10)
-        growth_rate = _ratio(delta, baseline_value)
-        values = sorted(
-            set(current_map) | set(baseline_map),
-            key=lambda value: abs(
-                current_map.get(value, 0) - baseline_map.get(value, 0)
-            ),
-            reverse=True,
+        comparable = current_has_data and baseline_has_data
+        delta = round(current_value - baseline_value, 10) if comparable else 0.0
+        growth_rate = _ratio(delta, baseline_value) if comparable else None
+        values = (
+            sorted(
+                set(current_map) | set(baseline_map),
+                key=lambda value: abs(
+                    current_map.get(value, 0) - baseline_map.get(value, 0)
+                ),
+                reverse=True,
+            )
+            if comparable
+            else []
         )
         contributions: list[ContributionItem] = []
         for value in values[: request.top_n]:
@@ -168,17 +177,31 @@ class AnalysisService:
 
         metric_name = metric.definition.name
         dimension_name = request.dimension.output_name
-        growth_text = (
-            f"{growth_rate * 100:.1f}%" if growth_rate is not None else "无法计算"
-        )
+        if comparable:
+            growth_text = (
+                f"{growth_rate * 100:.1f}%" if growth_rate is not None else "无法计算"
+            )
+            observation = (
+                f"{metric_name}当前值为 {current_value:.2f}，基线为 "
+                f"{baseline_value:.2f}，变化 {delta:.2f}，增长率为 {growth_text}。"
+            )
+        elif current_has_data:
+            observation = (
+                f"{metric_name}当前值为 {current_value:.2f}，基线期没有可用数据，"
+                "无法计算有意义的期间变化。"
+            )
+        elif baseline_has_data:
+            observation = (
+                f"{metric_name}当前期没有可用数据，基线期为 {baseline_value:.2f}，"
+                "无法计算有意义的期间变化。"
+            )
+        else:
+            observation = f"{metric_name}在当前期和基线期均没有可用数据。"
         findings = [
             AnalysisFinding(
                 finding_type=FindingKind.OBSERVATION,
                 title="期间变化",
-                statement=(
-                    f"{metric_name}当前值为 {current_value:.2f}，基线为 "
-                    f"{baseline_value:.2f}，变化 {delta:.2f}，增长率为 {growth_text}。"
-                ),
+                statement=observation,
                 evidence_refs=query_evidence_refs,
                 data={
                     "current": current_value,
@@ -244,6 +267,10 @@ class AnalysisService:
             "贡献分析只描述所选维度下可验证的数值变化。",
             "原因假设需要结合业务知识和外部证据进一步验证。",
         ]
+        if not current_has_data:
+            limitations.append("当前期没有可用数据，未计算期间变化。")
+        if not baseline_has_data:
+            limitations.append("基线期没有可用数据，未计算期间变化。")
         if len(values) > request.top_n:
             limitations.append(f"结果仅展示变化最大的前 {request.top_n} 个维度成员。")
         if not additive:
@@ -298,7 +325,7 @@ class AnalysisService:
         request: ComparisonRequest,
         time_range: object,
         principal: Principal | None,
-    ) -> tuple[float, str]:
+    ) -> tuple[float | None, str]:
         from bi_contracts import TimeRange
 
         if not isinstance(time_range, TimeRange):
@@ -321,8 +348,8 @@ class AnalysisService:
             requested_by=principal.user_id if principal else None,
             principal=principal,
         )
-        value = result.rows[0].get(request.metric_id, 0.0) if result.rows else 0.0
-        return _as_float(value), result.query_run_id
+        value = result.rows[0].get(request.metric_id) if result.rows else None
+        return (None if value is None else _as_float(value)), result.query_run_id
 
 
 class ReportService:
@@ -432,6 +459,10 @@ class ReportService:
         with Session(self.engine) as session:
             rows = session.execute(query).mappings().all()
         return [self.get(str(row["report_id"])) for row in rows]
+
+
+def _has_metric_value(result: ResultSet, metric_field: str) -> bool:
+    return any(row.get(metric_field) is not None for row in result.rows)
 
 
 def _dimension_values(

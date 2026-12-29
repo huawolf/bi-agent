@@ -100,22 +100,10 @@ class DeterministicTimeParser:
             current_start = current.start.astimezone(self._zone).date()
             current_end = current.end.astimezone(self._zone).date()
             duration = current_end - current_start
-            if any(token in normalized for token in ("本周", "this week")):
-                baseline_start, baseline_end = _week_bounds(
-                    current_start - timedelta(days=7)
-                )
-            elif any(token in normalized for token in ("上周", "last week")):
-                baseline_start, baseline_end = _week_bounds(
-                    current_start - timedelta(days=7)
-                )
-            elif any(token in normalized for token in ("本月", "this month")):
-                baseline_start, baseline_end = _month_bounds(
-                    _shift_month(current_start, -1)
-                )
-            elif any(token in normalized for token in ("上月", "last month")):
-                baseline_start, baseline_end = _month_bounds(
-                    _shift_month(current_start, -1)
-                )
+            comparison_type = _comparison_type(normalized)
+            if comparison_type == "year_over_year":
+                baseline_start = _shift_year(current_start, -1)
+                baseline_end = _shift_year(current_end, -1)
             else:
                 baseline_start = current_start - duration
                 baseline_end = current_start
@@ -123,13 +111,7 @@ class DeterministicTimeParser:
             return ResolvedComparisonScope(
                 current=current,
                 baseline=baseline,
-                comparison_type=(
-                    "year_over_year"
-                    if "同比" in normalized
-                    else "week_over_week"
-                    if any(token in normalized for token in ("环比", "本周", "上周"))
-                    else "period_over_period"
-                ),
+                comparison_type=comparison_type,
             )
         if any(
             token in normalized for token in ("同比", "环比", "相比", "对比", "变化")
@@ -189,3 +171,19 @@ def _shift_month(day: date, months: int) -> date:
 
 def _shift_quarter(day: date, quarters: int) -> date:
     return _shift_month(day, quarters * 3)
+
+
+def _shift_year(day: date, years: int) -> date:
+    try:
+        return day.replace(year=day.year + years)
+    except ValueError:
+        # February 29 has no same-day counterpart in a non-leap year.
+        return day.replace(year=day.year + years, month=2, day=28)
+
+
+def _comparison_type(normalized: str) -> str:
+    if "同比" in normalized:
+        return "year_over_year"
+    if any(token in normalized for token in ("环比", "本周", "上周")):
+        return "week_over_week"
+    return "period_over_period"

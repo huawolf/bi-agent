@@ -8,11 +8,27 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-from bi_contracts import BiAgentError, ComparisonRequest, Principal, QuerySpec
+from bi_contracts import (
+    BiAgentError,
+    ComparisonRequest,
+    ConversationContext,
+    Principal,
+    QuerySpec,
+)
 from bi_semantic import SemanticCatalog
 from pydantic import ValidationError
 
 CompletionTransport = Callable[[str, dict[str, Any], dict[str, str]], dict[str, Any]]
+
+
+def _conversation_extra(
+    context: ConversationContext | None,
+) -> dict[str, object]:
+    if context is None:
+        return {}
+    snapshot = context.model_dump(mode="json")
+    snapshot["current_datetime"] = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat()
+    return {"conversation_context": snapshot}
 
 
 class OpenAICompatiblePlanner:
@@ -45,6 +61,7 @@ class OpenAICompatiblePlanner:
         question: str,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> QuerySpec:
         del principal
         try:
@@ -52,7 +69,7 @@ class OpenAICompatiblePlanner:
                 task="Create a QuerySpec that answers the user's BI question.",
                 question=question,
                 schema=QuerySpec.model_json_schema(),
-                extra={},
+                extra=_conversation_extra(conversation_context),
             )
             spec = QuerySpec.model_validate(payload)
             self._validate_query_spec(spec)
@@ -77,6 +94,7 @@ class OpenAICompatiblePlanner:
         base: QuerySpec,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> QuerySpec:
         del principal
         try:
@@ -87,7 +105,10 @@ class OpenAICompatiblePlanner:
                 ),
                 question=question,
                 schema=QuerySpec.model_json_schema(),
-                extra={"current_query_spec": base.model_dump(mode="json")},
+                extra={
+                    "current_query_spec": base.model_dump(mode="json"),
+                    **_conversation_extra(conversation_context),
+                },
             )
             spec = QuerySpec.model_validate(payload)
             self._validate_query_spec(spec)
@@ -106,11 +127,51 @@ class OpenAICompatiblePlanner:
                 status_code=502,
             ) from exc
 
+    def plan_turn(
+        self,
+        question: str,
+        *,
+        principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
+    ) -> QuerySpec:
+        del principal
+        try:
+            payload = self._request_contract(
+                task=(
+                    "Interpret the complete conversation history and return the final "
+                    "QuerySpec for the current question. Decide whether to create a "
+                    "new query or modify the active query from the user's meaning. "
+                    "Preserve prior constraints that the current message does not "
+                    "replace, remove constraints only when explicitly requested, and "
+                    "resolve relative dates against current_datetime."
+                ),
+                question=question,
+                schema=QuerySpec.model_json_schema(),
+                extra=_conversation_extra(conversation_context),
+            )
+            spec = QuerySpec.model_validate(payload)
+            self._validate_query_spec(spec)
+            return spec
+        except (
+            OSError,
+            URLError,
+            TimeoutError,
+            ValueError,
+            ValidationError,
+            BiAgentError,
+        ) as exc:
+            raise BiAgentError(
+                "llm_planning_failed",
+                "模型规划失败，请稍后重试。",
+                status_code=502,
+            ) from exc
+
     def plan_comparison(
         self,
         question: str,
         *,
         principal: Principal | None = None,
+        conversation_context: ConversationContext | None = None,
     ) -> ComparisonRequest:
         del principal
         try:
@@ -126,6 +187,7 @@ class OpenAICompatiblePlanner:
                         ZoneInfo("Asia/Shanghai")
                     ).isoformat(),
                     "timezone": "Asia/Shanghai",
+                    **_conversation_extra(conversation_context),
                 },
             )
             request = ComparisonRequest.model_validate(payload)
@@ -156,7 +218,11 @@ class OpenAICompatiblePlanner:
         system = (
             "You are a BI semantic planner. Return JSON only. Use only published "
             "metric ids, dimension names, semantic model ids, and allowed filter "
-            "operators from the supplied schema. Never generate SQL."
+            "operators from the supplied schema. Use "
+            "conversation_context.recent_turns, active_query_spec, and "
+            "current_datetime as the full conversational context. Interpret the "
+            "current question from its meaning instead of a keyword table. Never "
+            "generate SQL."
         )
         context = {
             "task": task,

@@ -19,6 +19,7 @@ import type {
   ChatAvailability,
   ChartBlock,
   ChatTurn,
+  ClarificationRequest,
   ConversationSummary,
   DataSource,
   MessageBlock,
@@ -58,6 +59,8 @@ export function AnalysisWorkspace() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversationId, setConversationId] = useState<string>();
   const [currentTurn, setCurrentTurn] = useState<ChatTurn>();
+  const [pendingClarification, setPendingClarification] =
+    useState<ClarificationRequest>();
   const [liveBlocks, setLiveBlocks] = useState<MessageBlock[]>([]);
   const [streamingText, setStreamingText] = useState("");
   const [question, setQuestion] = useState("");
@@ -139,6 +142,7 @@ export function AnalysisWorkspace() {
     if (loading || loadingConversationId) return;
     setConversationId(undefined);
     setCurrentTurn(undefined);
+    setPendingClarification(undefined);
     setMessages([]);
     setLiveBlocks([]);
     setStreamingText("");
@@ -167,9 +171,15 @@ export function AnalysisWorkspace() {
           content: conversationAssistantContent(turn),
         },
       ]);
+      const latestTurn = detail.turns.at(-1);
       setConversationId(detail.conversation_id);
       setMessages(restoredMessages);
-      setCurrentTurn(detail.turns.at(-1));
+      setCurrentTurn(latestTurn);
+      setPendingClarification(
+        latestTurn?.status === "clarification_required"
+          ? latestTurn.clarification ?? undefined
+          : undefined,
+      );
       setLiveBlocks([]);
       setStreamingText("");
       setQuestion("");
@@ -182,7 +192,11 @@ export function AnalysisWorkspace() {
     }
   }
 
-  async function submitQuestion(event?: FormEvent, preset?: string) {
+  async function submitQuestion(
+    event?: FormEvent,
+    preset?: string,
+    answerValue?: string,
+  ) {
     event?.preventDefault();
     const text = (preset ?? question).trim();
     if (!text || loading || !analysisReady) return;
@@ -199,9 +213,20 @@ export function AnalysisWorkspace() {
 
     let blocks: MessageBlock[] = [];
     let completed = false;
+    const clarification = pendingClarification;
     try {
       await streamChat(
-        { message: text, conversation_id: conversationId },
+        {
+          message: text,
+          conversation_id: conversationId,
+          conversation_action: clarification ? "answer" : "auto",
+          question_id:
+            clarification?.question_id ?? clarification?.clarification_id,
+          answers: clarification
+            ? { [clarification.slot]: answerValue ?? text }
+            : undefined,
+          state_revision: clarification?.state_revision,
+        },
         (streamEvent) => {
           if (streamEvent.conversation_id) setConversationId(streamEvent.conversation_id);
           if (streamEvent.event === "block.started" && streamEvent.block) {
@@ -232,6 +257,11 @@ export function AnalysisWorkspace() {
             const response = streamEvent.response;
             completed = true;
             setCurrentTurn(response);
+            setPendingClarification(
+              response.status === "clarification_required"
+                ? response.clarification ?? undefined
+                : undefined,
+            );
             setLiveBlocks([]);
             const summary = response.blocks.find(
               (item): item is TextBlock => item.block_type === "text",
@@ -244,7 +274,13 @@ export function AnalysisWorkspace() {
                 content: summary?.content ?? "分析已完成，结果已更新到右侧。",
               },
             ]);
+          } else if (
+            streamEvent.event === "clarification.requested" &&
+            streamEvent.clarification
+          ) {
+            setPendingClarification(streamEvent.clarification);
           } else if (streamEvent.event === "turn.failed") {
+            setPendingClarification(undefined);
             setError(streamEvent.error_message ?? "分析请求失败");
           }
         },
@@ -471,7 +507,7 @@ export function AnalysisWorkspace() {
                 {loading
                   ? "正在理解问题并查询语义层"
                   : analysisReady
-                    ? "已连接智能模型"
+                    ? "智能模型已配置"
                     : availability
                       ? "LLM 未配置"
                       : "正在检查 LLM 配置"}
@@ -487,7 +523,7 @@ export function AnalysisWorkspace() {
               }
             >
               <i />
-              {loading ? "思考中" : analysisReady ? "在线" : "离线"}
+              {loading ? "思考中" : analysisReady ? "已配置" : "未配置"}
             </span>
           </div>
 
@@ -531,16 +567,36 @@ export function AnalysisWorkspace() {
           </div>
 
           <div className="chat-suggestions">
-            {EXAMPLES.slice(0, 4).map((example) => (
-              <button
-                disabled={loading || !analysisReady}
-                key={example.label}
-                onClick={() => void submitQuestion(undefined, example.question)}
-                type="button"
-              >
-                {example.label}
-              </button>
-            ))}
+            {pendingClarification?.options?.length
+              ? pendingClarification.options.map((option) => (
+                  <button
+                    disabled={loading || !analysisReady}
+                    key={option.option_id}
+                    onClick={() =>
+                      void submitQuestion(
+                        undefined,
+                        option.label,
+                        option.option_id,
+                      )
+                    }
+                    title={option.description || undefined}
+                    type="button"
+                  >
+                    {option.label}
+                  </button>
+                ))
+              : EXAMPLES.slice(0, 4).map((example) => (
+                  <button
+                    disabled={loading || !analysisReady}
+                    key={example.label}
+                    onClick={() =>
+                      void submitQuestion(undefined, example.question)
+                    }
+                    type="button"
+                  >
+                    {example.label}
+                  </button>
+                ))}
           </div>
 
           <form className="chat-composer" onSubmit={(event) => void submitQuestion(event)}>

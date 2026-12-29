@@ -96,7 +96,11 @@ def run_stack(root: Path) -> None:
         print(f"  API:    {api_url}")
         print(f"  Docs:   {api_url}/docs")
         print(f"  Data:   {env['BI_CONTROL_DATABASE_URL']}")
-        print(f"          {env['BI_DUCKDB_PATH']}")
+        analytics_backend = env.get("BI_ANALYTICS_BACKEND", "duckdb").lower()
+        if analytics_backend == "duckdb":
+            print(f"          {env['BI_DUCKDB_PATH']}")
+        else:
+            print(f"          analytics backend: {analytics_backend}")
         print("Press Ctrl-C to stop API, worker, and Web.")
 
         while True:

@@ -80,7 +80,14 @@ export type ResultSet = {
 };
 
 export type ChartSpec = {
-  chart_type: "bar" | "line" | "pie" | "metric_card";
+  chart_type:
+    | "bar"
+    | "line"
+    | "pie"
+    | "metric_card"
+    | "table"
+    | "scatter"
+    | "funnel";
   title: string;
   encoding: {
     x?: string | null;
@@ -234,10 +241,33 @@ export type MessageBlock =
   | AnalysisBlock
   | ReportBlock;
 
+export type ClarificationRequest = {
+  clarification_id: string;
+  question_id?: string | null;
+  reason_code: string;
+  slot: string;
+  mention?: string | null;
+  message: string;
+  original_message: string;
+  mode: "auto" | "query" | "knowledge" | "analysis" | "report";
+  options?: ClarificationOption[];
+  state_revision?: number;
+};
+
+export type ClarificationOption = {
+  option_id: string;
+  label: string;
+  description?: string;
+  entity_type?: string | null;
+  entity_id?: string | null;
+  version?: number | null;
+};
+
 export type ChatTurn = {
   turn_id: string;
   conversation_id: string;
   user_text: string;
+  status?: "completed" | "clarification_required" | "failed";
   query_spec?: QuerySpec | null;
   comparison_request?: Record<string, unknown> | null;
   blocks: MessageBlock[];
@@ -250,9 +280,19 @@ export type ChatTurn = {
     sql: string;
     parameters: Record<string, unknown>;
     metric_versions: MetricVersionCitation[];
+    corrections?: Array<{
+      rule_id: string;
+      rule_version: string;
+      before?: unknown;
+      after?: unknown;
+      reason: string;
+    }>;
     compiled_at: string;
   }>;
   analysis_events?: AnalysisEvent[];
+  clarification?: ClarificationRequest | null;
+  error_code?: string | null;
+  error_message?: string | null;
   created_at: string;
 };
 
@@ -285,6 +325,7 @@ export type ChatStreamEvent = {
   conversation_id: string;
   block?: MessageBlock;
   analysis_event?: AnalysisEvent;
+  clarification?: ClarificationRequest | null;
   delta?: string;
   response?: ChatTurn;
   error_code?: string;
@@ -295,7 +336,53 @@ export type Conversation = {
   conversation_id: string;
   owner?: string | null;
   turns: ChatTurn[];
+  context?: ConversationContext | null;
   updated_at: string;
+};
+
+export type ConversationContext = {
+  conversation_id: string;
+  state_revision: number;
+  active_question?: string | null;
+  mode?: "auto" | "query" | "knowledge" | "analysis" | "report" | null;
+  resolved_slots: Record<string, ConversationSlotValue>;
+  answered_slots: string[];
+  pending_clarification?: ClarificationRequest | null;
+  active_query_spec?: QuerySpec | null;
+  active_comparison_request?: Record<string, unknown> | null;
+  last_successful_turn_id?: string | null;
+  recent_turns?: ConversationTurnMemory[];
+};
+
+export type ConversationTurnMemory = {
+  turn_id: string;
+  user_text: string;
+  assistant_text?: string;
+  status: "completed" | "clarification_required" | "failed";
+  query_spec?: QuerySpec | null;
+  comparison_request?: Record<string, unknown> | null;
+  clarification?: ClarificationRequest | null;
+  result?: ConversationResultMemory | null;
+  created_at: string;
+};
+
+export type ConversationResultMemory = {
+  query_run_id: string;
+  columns: ResultColumn[];
+  rows: Array<Record<string, unknown>>;
+  total_rows?: number | null;
+  truncated: boolean;
+};
+
+export type ConversationSlotValue = {
+  value: string;
+  source: "question" | "answer" | "selected_option" | "derived";
+  mention?: string | null;
+  entity?: {
+    entity_type: string;
+    entity_id: string;
+    version?: number | null;
+  } | null;
 };
 
 export type ConversationSummary = {
@@ -412,6 +499,7 @@ export type LineageNode = {
   node_type:
     | "datasource"
     | "table"
+    | "field"
     | "semantic_model"
     | "metric"
     | "transformation"
@@ -437,7 +525,9 @@ export type LineageGraph = {
 };
 
 export type DashboardWidget = {
-  view_id: string;
+  view_id?: string | null;
+  query_spec?: QuerySpec | null;
+  chart_spec?: ChartSpec | null;
   title?: string | null;
   column: number;
   row: number;
@@ -563,6 +653,20 @@ export type LlmSettings = {
   api_key_configured: boolean;
   api_key_hint?: string | null;
   timeout_seconds: number;
+  enabled: boolean;
+  updated_at?: string | null;
+  updated_by?: string | null;
+};
+
+export type EmbeddingSettings = {
+  tenant_id: string;
+  endpoint?: string | null;
+  model?: string | null;
+  revision?: string | null;
+  dimension: number;
+  timeout_seconds: number;
+  batch_size: number;
+  max_concurrency: number;
   enabled: boolean;
   updated_at?: string | null;
   updated_by?: string | null;
